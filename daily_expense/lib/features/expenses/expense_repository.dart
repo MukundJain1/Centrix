@@ -29,6 +29,46 @@ class ExpenseRepository extends ChangeNotifier {
     }
   }
 
+  Future<Map<String, dynamic>?> fetchSummary(String granularity) async {
+    try {
+      final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+      final uri = Uri(
+        path: '/v1/transactions/summary',
+        queryParameters: {
+          'granularity': granularity,
+          'tz_offset_minutes': '$offsetMinutes',
+        },
+      ).toString();
+      final body = await _api.send('GET', uri);
+      if (body is Map<String, dynamic>) return body;
+    } catch (_) {
+      // Fall back to local SummaryCalc when offline.
+    }
+    return null;
+  }
+
+  Future<Map<String, dynamic>?> fetchCategorySummary(
+    String category,
+    String granularity,
+  ) async {
+    try {
+      final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+      final uri = Uri(
+        path:
+            '/v1/transactions/summary/category/${Uri.encodeComponent(category)}',
+        queryParameters: {
+          'granularity': granularity,
+          'tz_offset_minutes': '$offsetMinutes',
+        },
+      ).toString();
+      final body = await _api.send('GET', uri);
+      if (body is Map<String, dynamic>) return body;
+    } catch (_) {
+      // Fall back to local SummaryCalc when offline.
+    }
+    return null;
+  }
+
   /// Records a spend on the backend (with auto-categorization & deduplication)
   /// and updates local listeners immediately.
   Future<Expense> record({

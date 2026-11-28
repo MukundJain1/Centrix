@@ -7,20 +7,20 @@ class RankedItem {
     required this.label,
     required this.value,
     required this.color,
+    this.subtitle,
     this.icon,
     this.onTap,
   });
 
   final String label;
+  final String? subtitle;
   final double value;
   final Color color;
   final IconData? icon;
-
-  /// When set, the row shows a chevron and can be tapped.
   final VoidCallback? onTap;
 }
 
-/// Biggest first: name, amount, share of the total and a bar.
+/// Biggest first: name, order stats, amount, share of the total and a bar.
 class RankedBars extends StatelessWidget {
   const RankedBars({
     super.key,
@@ -72,16 +72,33 @@ class RankedBars extends StatelessWidget {
                         const SizedBox(width: 10),
                       ],
                       Expanded(
-                        child: Text(
-                          item.label,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.label,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: AppColors.textPrimary,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (item.subtitle != null) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                item.subtitle!,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: AppColors.textMuted,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Text(
                         format(item.value),
                         style: const TextStyle(

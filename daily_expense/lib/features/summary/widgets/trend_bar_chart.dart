@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/colors.dart';
@@ -11,14 +13,9 @@ class ChartSeries {
 
   final String name;
   final Color color;
-
-  /// One value per label.
   final List<double> values;
 }
 
-/// Vertical bars over time. One series = simple bars with values on top;
-/// several series = grouped bars for comparing. Tap a group for the exact
-/// numbers.
 class TrendBarChart extends StatefulWidget {
   const TrendBarChart({
     super.key,
@@ -26,17 +23,17 @@ class TrendBarChart extends StatefulWidget {
     required this.series,
     required this.format,
     required this.compact,
+    this.benchmarkValue,
+    this.benchmarkLabel,
     this.height = 200,
   });
 
   final List<String> labels;
   final List<ChartSeries> series;
-
-  /// Full amount, e.g. "₹1,226".
   final String Function(double) format;
-
-  /// Short amount for bar tops, e.g. "1.2k".
   final String Function(double) compact;
+  final double? benchmarkValue;
+  final String? benchmarkLabel;
   final double height;
 
   @override
@@ -54,11 +51,14 @@ class _TrendBarChartState extends State<TrendBarChart> {
 
   @override
   Widget build(BuildContext context) {
-    final maxValue = widget.series
+    final seriesMax = widget.series
         .expand((s) => s.values)
         .fold<double>(0, (m, v) => v > m ? v : m);
 
-    if (maxValue <= 0) {
+    final bench = widget.benchmarkValue ?? 0;
+    final maxValue = math.max(seriesMax, bench);
+
+    if (seriesMax <= 0) {
       return SizedBox(
         height: widget.height,
         child: const Center(
@@ -75,6 +75,27 @@ class _TrendBarChartState extends State<TrendBarChart> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        if (bench > 0 && widget.benchmarkLabel != null) ...[
+          Row(
+            children: [
+              Container(
+                width: 14,
+                height: 2,
+                color: AppColors.warning,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '${widget.benchmarkLabel}: ${widget.format(bench)}',
+                style: const TextStyle(
+                  color: AppColors.warning,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
         SizedBox(
           height: widget.height,
           child: LayoutBuilder(
@@ -83,10 +104,12 @@ class _TrendBarChartState extends State<TrendBarChart> {
               const valueHeight = 16.0;
               final areaHeight = constraints.maxHeight - labelHeight;
               final barMax = areaHeight - (showValues ? valueHeight + 2 : 4);
+              final benchBottom = bench > 0 && maxValue > 0
+                  ? (bench / maxValue * barMax).clamp(2.0, barMax)
+                  : null;
 
               return Stack(
                 children: [
-                  // Faint guide lines.
                   Positioned(
                     left: 0,
                     right: 0,
@@ -103,6 +126,16 @@ class _TrendBarChartState extends State<TrendBarChart> {
                       ],
                     ),
                   ),
+                  if (benchBottom != null)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: labelHeight + benchBottom,
+                      child: Container(
+                        height: 1.2,
+                        color: AppColors.warning.withValues(alpha: 0.6),
+                      ),
+                    ),
                   Row(
                     children: [
                       for (var i = 0; i < widget.labels.length; i++)
@@ -190,8 +223,14 @@ class _TrendBarChartState extends State<TrendBarChart> {
     int index,
   ) {
     final dimmed = _selected != null && _selected != index;
-    final color = dimmed ? s.color.withValues(alpha: 0.3) : s.color;
-    final height = value <= 0 ? 0.0 : (value / maxValue * barMax).clamp(3.0, barMax).toDouble();
+    final overBudget = (widget.benchmarkValue ?? 0) > 0 &&
+        widget.series.length == 1 &&
+        value > widget.benchmarkValue!;
+    final baseColor = overBudget ? AppColors.danger : s.color;
+    final color = dimmed ? baseColor.withValues(alpha: 0.3) : baseColor;
+    final height = value <= 0
+        ? 0.0
+        : (value / maxValue * barMax).clamp(3.0, barMax).toDouble();
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -204,8 +243,8 @@ class _TrendBarChartState extends State<TrendBarChart> {
               fit: BoxFit.scaleDown,
               child: Text(
                 widget.compact(value),
-                style: const TextStyle(
-                  color: AppColors.textMuted,
+                style: TextStyle(
+                  color: overBudget ? AppColors.danger : AppColors.textMuted,
                   fontSize: 10,
                 ),
               ),
@@ -226,7 +265,6 @@ class _TrendBarChartState extends State<TrendBarChart> {
     );
   }
 
-  /// Line under the chart: hint, or the exact numbers of the tapped group.
   Widget _details() {
     final i = _selected;
     if (i == null || i >= widget.labels.length) {

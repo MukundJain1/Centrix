@@ -186,3 +186,63 @@ class TransactionOut(BaseModel):
     source: str
     utr_ref: str | None
     occurred_at: datetime
+
+class BucketPointOut(BaseModel):
+    label: str
+    amount: float
+    count: int
+
+
+class RankedSpendOut(BaseModel):
+    key: str
+    amount: float
+    count: int
+    avg_amount: float
+    share_pct: int
+
+
+class SourceBreakdownOut(BaseModel):
+    source: str
+    label: str
+    amount: float
+    count: int
+    share_pct: int
+
+
+class SummaryOut(BaseModel):
+    granularity: str
+    window_label: str
+    unit: str
+    current_label: str
+    previous_label: str
+    total_spent: float
+    tx_count: int
+    avg_per_bucket: float
+    current_bucket_spent: float
+    previous_bucket_spent: float
+    change_pct: int | None
+    daily_limit: float | None
+    period_budget: float | None
+    weekday_avg: float
+    weekend_avg: float
+    buckets: list[BucketPointOut]
+    by_category: list[RankedSpendOut]
+    by_merchant: list[RankedSpendOut]
+    by_source: list[SourceBreakdownOut]
+
+
+class CategorySummaryOut(BaseModel):
+    category: str
+    granularity: str
+    window_label: str
+    unit: str
+    category_total: float
+    overall_total: float
+    share_of_overall_pct: int
+    tx_count: int
+    avg_per_tx: float
+    buckets: list[BucketPointOut]
+    merchants: list[RankedSpendOut]
+    merchant_series: dict[str, list[float]]
+    transactions: list[TransactionOut]
+
