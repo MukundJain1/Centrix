@@ -15,6 +15,7 @@ from sqlalchemy import (
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     Uuid,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -129,3 +130,41 @@ class BaselineItem(Base):
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+class Transaction(Base):
+    __tablename__ = "transactions"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="tx_amount_positive"),
+        Index("ix_transactions_user_occurred", "user_id", "occurred_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE")
+    )
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    merchant: Mapped[str] = mapped_column(String(120))
+    normalized_payee: Mapped[str] = mapped_column(String(120))
+    payee_vpa: Mapped[str | None] = mapped_column(String(120))
+    category: Mapped[str] = mapped_column(String(32), default="Other")
+    source: Mapped[str] = mapped_column(String(24), default="manual")
+    utr_ref: Mapped[str | None] = mapped_column(String(64))
+    raw_note: Mapped[str | None] = mapped_column(Text)
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class MerchantRule(Base):
+    __tablename__ = "merchant_rules"
+    __table_args__ = (
+        UniqueConstraint("user_id", "match_key", name="uq_merchant_rules_user_key"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    match_key: Mapped[str] = mapped_column(String(140))
+    category: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

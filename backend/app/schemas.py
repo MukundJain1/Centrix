@@ -159,3 +159,30 @@ class CycleIn(BaseModel):
     current_balance: Decimal = Field(gt=0, le=Decimal("9999999999"), decimal_places=2)
     # The phone's local date. Defaults to the server's UTC date.
     client_date: date | None = None
+
+class TransactionIn(BaseModel):
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    merchant: str = Field(min_length=1, max_length=120)
+    payee_vpa: str | None = Field(default=None, max_length=120)
+    category: str | None = Field(default=None, max_length=32)
+    source: str = Field(default="manual", max_length=24)
+    utr_ref: str | None = Field(default=None, max_length=64)
+    raw_note: str | None = None
+    occurred_at: datetime | None = None
+
+
+class TransactionUpdateIn(BaseModel):
+    category: str = Field(min_length=1, max_length=32)
+    remember_rule: bool = True
+    apply_to_past_other: bool = True
+
+
+class TransactionOut(BaseModel):
+    id: str
+    amount: float
+    merchant: str
+    payee_vpa: str | None
+    category: str
+    source: str
+    utr_ref: str | None
+    occurred_at: datetime

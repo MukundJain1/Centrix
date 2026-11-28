@@ -1,15 +1,289 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/network/api_exception.dart';
 import '../../core/theme/colors.dart';
 import '../../core/utils/app_snackbar.dart';
 import '../auth/widgets/pin_verify_sheet.dart';
 import '../expenses/expense_repository.dart';
+import '../expenses/upi_listener_bridge.dart';
 import 'app_settings.dart';
 import 'widgets/settings_widgets.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver {
+  AutoTrackingMode _selectedMode = AutoTrackingMode.none;
+  bool _notifPermissionGranted = false;
+  bool _smsPermissionGranted = false;
+  bool _awaitingNotifGrant = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshTrackingState();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshTrackingState();
+      UpiListenerBridge.instance.flushPending();
+    }
+  }
+
+  Future<void> _refreshTrackingState() async {
+    if (!UpiListenerBridge.instance.isSupported) return;
+    final mode = await UpiListenerBridge.instance.getTrackingMode();
+    final notifOk = await UpiListenerBridge.instance.isPermissionGranted();
+    final smsOk = await UpiListenerBridge.instance.isSmsPermissionGranted();
+
+    var effectiveMode = mode;
+
+    if (_awaitingNotifGrant) {
+      _awaitingNotifGrant = false;
+      if (notifOk) {
+        await UpiListenerBridge.instance
+            .setTrackingMode(AutoTrackingMode.notification);
+        effectiveMode = AutoTrackingMode.notification;
+      }
+    }
+
+    if (effectiveMode == AutoTrackingMode.notification && !notifOk) {
+      effectiveMode = AutoTrackingMode.none;
+      await UpiListenerBridge.instance.setTrackingMode(AutoTrackingMode.none);
+    } else if (effectiveMode == AutoTrackingMode.sms && !smsOk) {
+      effectiveMode = AutoTrackingMode.none;
+      await UpiListenerBridge.instance.setTrackingMode(AutoTrackingMode.none);
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _selectedMode = effectiveMode;
+      _notifPermissionGranted = notifOk;
+      _smsPermissionGranted = smsOk;
+    });
+  }
+
+  bool get _isNotifActive =>
+      _selectedMode == AutoTrackingMode.notification &&
+      _notifPermissionGranted;
+
+  bool get _isSmsActive =>
+      _selectedMode == AutoTrackingMode.sms && _smsPermissionGranted;
+
+  Future<void> _confirmDisableAutoTracking(BuildContext context) async {
+    final turnOff = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.inputSurface,
+        title: const Text(
+          'Turn off automatic tracking?',
+          style: TextStyle(color: AppColors.textPrimary),
+        ),
+        content: const Text(
+          'New UPI payments will no longer be recorded automatically until you select an option again.',
+          style: TextStyle(color: AppColors.textMuted),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text(
+              'Keep Active',
+              style: TextStyle(color: AppColors.textMuted),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text(
+              'Turn Off',
+              style: TextStyle(color: AppColors.danger),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (turnOff != true || !context.mounted) return;
+    await UpiListenerBridge.instance.setTrackingMode(AutoTrackingMode.none);
+    await _refreshTrackingState();
+    if (context.mounted) {
+      AppSnackbar.success(context, 'Automatic expense tracking turned off.');
+    }
+  }
+
+  // ----------------------------------------- Option 1: Notification Access
+
+  Future<void> _selectNotificationMode(BuildContext context) async {
+    if (_isNotifActive) {
+      await _confirmDisableAutoTracking(context);
+      return;
+    }
+
+    final proceed = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => _TrackingTrustSheet(
+        icon: Icons.verified_user_outlined,
+        accentColor: AppColors.primaryAccent,
+        badgeText: 'RECOMMENDED • 100% PRIVATE',
+        title: 'Your Privacy Comes First',
+        points: const [
+          _TrustPoint(
+            icon: Icons.payments_outlined,
+            text:
+                'We only parse payment alerts from UPI & bank apps (super.money, GPay, PhonePe, Paytm, BHIM & banks) to log your expenses.',
+          ),
+          _TrustPoint(
+            icon: Icons.visibility_off_outlined,
+            text:
+                'We never read or track personal messages, WhatsApp chats, contacts, or OTPs—all other notifications are completely ignored on your phone.',
+          ),
+          _TrustPoint(
+            icon: Icons.lock_outline_rounded,
+            text:
+                'Android shows one standard system warning for all finance apps, but we use no other access—we never dismiss alerts, touch calls, or change phone settings.',
+          ),
+        ],
+        primaryLabel: _notifPermissionGranted
+            ? 'Enable UPI Auto-Tracker'
+            : 'Continue to Enable',
+        onPrimary: () => Navigator.pop(ctx, true),
+      ),
+    );
+
+    if (proceed != true || !context.mounted) return;
+
+    if (_notifPermissionGranted) {
+      await UpiListenerBridge.instance
+          .setTrackingMode(AutoTrackingMode.notification);
+      await _refreshTrackingState();
+      if (context.mounted) {
+        AppSnackbar.success(
+          context,
+          'UPI Auto-Tracker enabled! Only payment alerts are parsed.',
+        );
+      }
+      return;
+    }
+
+    try {
+      _awaitingNotifGrant = true;
+      await UpiListenerBridge.instance.openNotificationSettings();
+    } on MissingPluginException {
+      _awaitingNotifGrant = false;
+      if (!context.mounted) return;
+      AppSnackbar.error(
+        context,
+        'Please stop the app and run "flutter run" once to apply Android changes.',
+      );
+    } on PlatformException catch (e) {
+      _awaitingNotifGrant = false;
+      if (!context.mounted) return;
+      AppSnackbar.error(
+        context,
+        e.message ?? 'Could not open Android Notification Access settings.',
+      );
+    }
+  }
+
+  // ----------------------------------------- Option 2: Bank SMS Alerts
+
+  Future<void> _selectSmsMode(BuildContext context) async {
+    if (_isSmsActive) {
+      await _confirmDisableAutoTracking(context);
+      return;
+    }
+
+    final proceed = await showModalBottomSheet<bool>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (ctx) => _TrackingTrustSheet(
+        icon: Icons.sms_outlined,
+        accentColor: AppColors.secondaryAccent,
+        badgeText: 'SIMPLE POPUP • BANK SMS',
+        title: 'Use Bank SMS Auto-Read',
+        points: const [
+          _TrustPoint(
+            icon: Icons.account_balance_outlined,
+            text:
+                'Please make sure SMS transaction alerts are active with your bank so debit messages arrive properly.',
+          ),
+          _TrustPoint(
+            icon: Icons.lock_outline_rounded,
+            text:
+                'Only official bank debit headers (like HDFCBK, SBIUPI, ICICIB) are parsed on-device. Personal chats and OTPs are completely ignored.',
+          ),
+          _TrustPoint(
+            icon: Icons.check_circle_outline_rounded,
+            text:
+                'Selecting this option uses only Bank SMS and pauses Notification Access so nothing is tracked twice.',
+          ),
+        ],
+        primaryLabel: _smsPermissionGranted
+            ? 'Switch to Bank SMS'
+            : 'Allow SMS Permission',
+        onPrimary: () => Navigator.pop(ctx, true),
+      ),
+    );
+
+    if (proceed != true || !context.mounted) return;
+
+    try {
+      if (_smsPermissionGranted) {
+        await UpiListenerBridge.instance.setTrackingMode(AutoTrackingMode.sms);
+        await _refreshTrackingState();
+        if (context.mounted) {
+          AppSnackbar.success(
+            context,
+            'Switched to Bank SMS Auto-Read. Ensure bank SMS alerts are active.',
+          );
+        }
+        return;
+      }
+
+      final outcome = await UpiListenerBridge.instance.requestSmsPermission();
+      if (outcome == SmsPermissionOutcome.granted) {
+        await UpiListenerBridge.instance.setTrackingMode(AutoTrackingMode.sms);
+        await _refreshTrackingState();
+        if (context.mounted) {
+          AppSnackbar.success(
+            context,
+            'Bank SMS tracking enabled! Ensure bank SMS alerts are active on your account.',
+          );
+        }
+      } else if (outcome == SmsPermissionOutcome.permanentlyDenied) {
+        await UpiListenerBridge.instance.openAppSettings();
+      } else if (context.mounted) {
+        AppSnackbar.warning(
+          context,
+          'SMS permission was not granted. You can enable it anytime here.',
+        );
+      }
+    } on MissingPluginException {
+      if (!context.mounted) return;
+      AppSnackbar.error(
+        context,
+        'Please stop the app and run "flutter run" once to apply Android changes.',
+      );
+    }
+  }
+
+  // ----------------------------------------- Other Settings Actions
 
   Future<void> _toggleHideBalances(
     BuildContext context,
@@ -70,7 +344,7 @@ class SettingsScreen extends StatelessWidget {
                   width: 40,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Colors.white24,
+                    color: AppColors.sheetHandle,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
@@ -109,12 +383,12 @@ class SettingsScreen extends StatelessWidget {
                         alignment: Alignment.center,
                         decoration: BoxDecoration(
                           color: selected
-                              ? AppColors.primaryAccent
+                              ? AppColors.secondaryAccent
                               : AppColors.inputSurface,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
                             color: selected
-                                ? AppColors.primaryAccent
+                                ? AppColors.secondaryAccent
                                 : Colors.white.withValues(alpha: 0.06),
                           ),
                         ),
@@ -150,7 +424,7 @@ class SettingsScreen extends StatelessWidget {
         return Theme(
           data: ThemeData.dark().copyWith(
             colorScheme: const ColorScheme.dark(
-              primary: AppColors.primaryAccent,
+              primary: AppColors.secondaryAccent,
               surface: AppColors.inputSurface,
             ),
           ),
@@ -180,13 +454,17 @@ class SettingsScreen extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel',
-                style: TextStyle(color: AppColors.textMuted)),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: AppColors.textMuted),
+            ),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child: const Text('Reset',
-                style: TextStyle(color: AppColors.primaryAccent)),
+            child: const Text(
+              'Reset',
+              style: TextStyle(color: AppColors.secondaryAccent),
+            ),
           ),
         ],
       ),
@@ -199,6 +477,10 @@ class SettingsScreen extends StatelessWidget {
       }
     } on ApiException catch (e) {
       if (context.mounted) AppSnackbar.error(context, e.message);
+    } catch (_) {
+      if (context.mounted) {
+        AppSnackbar.error(context, 'Could not reset settings.');
+      }
     }
   }
 
@@ -218,13 +500,17 @@ class SettingsScreen extends StatelessWidget {
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Cancel',
-                style: TextStyle(color: AppColors.textMuted)),
+            child: const Text(
+              'Cancel',
+              style: TextStyle(color: AppColors.textMuted),
+            ),
           ),
           TextButton(
             onPressed: () => Navigator.pop(context, true),
-            child:
-                const Text('Continue', style: TextStyle(color: Colors.redAccent)),
+            child: const Text(
+              'Continue',
+              style: TextStyle(color: AppColors.danger),
+            ),
           ),
         ],
       ),
@@ -238,8 +524,18 @@ class SettingsScreen extends StatelessWidget {
     );
     if (!verified || !context.mounted) return;
 
-    ExpenseRepository.instance.clear();
-    AppSnackbar.success(context, 'All expenses deleted.');
+    try {
+      await ExpenseRepository.instance.clearAll();
+      if (context.mounted) {
+        AppSnackbar.success(context, 'All expenses deleted.');
+      }
+    } on ApiException catch (e) {
+      if (context.mounted) AppSnackbar.error(context, e.message);
+    } catch (_) {
+      if (context.mounted) {
+        AppSnackbar.error(context, 'Could not delete expenses.');
+      }
+    }
   }
 
   String _ordinalDay(int day) {
@@ -286,6 +582,32 @@ class SettingsScreen extends StatelessWidget {
                 return ListView(
                   padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 32),
                   children: [
+                    if (UpiListenerBridge.instance.isSupported)
+                      SettingsSection(
+                        title: 'Automatic Tracking (Choose One)',
+                        children: [
+                          _ExclusiveTrackingOptionTile(
+                            title: 'UPI Notification Access',
+                            badge: 'RECOMMENDED',
+                            accentColor: AppColors.primaryAccent,
+                            subtitle: _isNotifActive
+                                ? 'Selected • Capturing super.money, GPay, PhonePe, Paytm & bank alerts'
+                                : 'Best accuracy. Instantly logs all UPI payments in real time.',
+                            selected: _isNotifActive,
+                            onTap: () => _selectNotificationMode(context),
+                          ),
+                          _ExclusiveTrackingOptionTile(
+                            title: 'Bank SMS Auto-Read',
+                            badge: 'SIMPLE POPUP',
+                            accentColor: AppColors.secondaryAccent,
+                            subtitle: _isSmsActive
+                                ? 'Selected • Reading official bank debit SMS (ensure bank SMS is ON)'
+                                : 'Simple one-tap popup. Works when your bank sends debit SMS.',
+                            selected: _isSmsActive,
+                            onTap: () => _selectSmsMode(context),
+                          ),
+                        ],
+                      ),
                     SettingsSection(
                       title: 'Display & Privacy',
                       children: [
@@ -409,7 +731,8 @@ class SettingsScreen extends StatelessWidget {
                         ),
                         SettingsActionTile(
                           title: 'Delete all expenses',
-                          subtitle: 'Requires confirmation and your account PIN',
+                          subtitle:
+                              'Requires confirmation and your account PIN',
                           danger: true,
                           onTap: () => _confirmDeleteExpenses(context),
                         ),
@@ -426,6 +749,314 @@ class SettingsScreen extends StatelessWidget {
               },
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ExclusiveTrackingOptionTile extends StatelessWidget {
+  const _ExclusiveTrackingOptionTile({
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.accentColor,
+    required this.onTap,
+    this.badge,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final Color accentColor;
+  final VoidCallback onTap;
+  final String? badge;
+
+  @override
+  Widget build(BuildContext context) {
+    final stateColor = selected ? AppColors.success : accentColor;
+
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected
+                      ? AppColors.success
+                      : Colors.white.withValues(alpha: 0.28),
+                  width: 2,
+                ),
+              ),
+              padding: const EdgeInsets.all(3.5),
+              child: selected
+                  ? const DecoratedBox(
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: AppColors.success,
+                      ),
+                    )
+                  : null,
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                      if (badge != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: accentColor.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: accentColor.withValues(alpha: 0.45),
+                            ),
+                          ),
+                          child: Text(
+                            badge!,
+                            style: TextStyle(
+                              color: accentColor,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 12,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: stateColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(
+                  color: stateColor.withValues(alpha: 0.45),
+                ),
+              ),
+              child: Text(
+                selected ? 'Active' : 'Select',
+                style: TextStyle(
+                  color: stateColor,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TrustPoint {
+  const _TrustPoint({required this.icon, required this.text});
+
+  final IconData icon;
+  final String text;
+}
+
+class _TrackingTrustSheet extends StatelessWidget {
+  const _TrackingTrustSheet({
+    required this.icon,
+    required this.accentColor,
+    required this.badgeText,
+    required this.title,
+    required this.points,
+    required this.primaryLabel,
+    required this.onPrimary,
+  });
+
+  final IconData icon;
+  final Color accentColor;
+  final String badgeText;
+  final String title;
+  final List<_TrustPoint> points;
+  final String primaryLabel;
+  final VoidCallback onPrimary;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(24, 14, 24, 28),
+      decoration: BoxDecoration(
+        color: AppColors.background,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        border: Border(
+          top: BorderSide(
+            color: accentColor.withValues(alpha: 0.35),
+            width: 1.2,
+          ),
+        ),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.sheetHandle,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 18),
+            Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: accentColor.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: accentColor.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: Icon(icon, color: accentColor, size: 22),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        badgeText,
+                        style: TextStyle(
+                          color: accentColor,
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 1.1,
+                        ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 17.5,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 18),
+            Container(
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: AppColors.inputSurface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.06),
+                ),
+              ),
+              child: Column(
+                children: [
+                  for (var i = 0; i < points.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 14),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          points[i].icon,
+                          size: 18,
+                          color: accentColor,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            points[i].text,
+                            style: const TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 13,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              height: 52,
+              child: ElevatedButton(
+                onPressed: onPrimary,
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: accentColor,
+                  foregroundColor: AppColors.background,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                ),
+                child: Text(
+                  primaryLabel,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text(
+                'Not Now',
+                style: TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
