@@ -5,22 +5,67 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import MerchantRule
+from .models import CustomCategory, MerchantRule
 from .timeutil import utcnow
 
-VALID_CATEGORIES = {
-    "Food",
-    "Subscriptions",
-    "Gym",
-    "Fuel",
-    "Transport",
-    "Bills",
-    "Shopping",
-    "Health",
-    "Other",
+BUILTIN_CATEGORIES: list[dict[str, object]] = [
+    {"name": "Food", "icon_key": "restaurant", "color_hex": "#E2725B", "counts_as_expense": True},
+    {"name": "Entertainment", "icon_key": "movie", "color_hex": "#FF7043", "counts_as_expense": True},
+    {"name": "Laundry", "icon_key": "laundry", "color_hex": "#29B6F6", "counts_as_expense": True},
+    {"name": "Subscriptions", "icon_key": "subscriptions", "color_hex": "#EC407A", "counts_as_expense": True},
+    {"name": "Gym", "icon_key": "fitness", "color_hex": "#26A69A", "counts_as_expense": True},
+    {"name": "Fuel", "icon_key": "fuel", "color_hex": "#F2A65A", "counts_as_expense": True},
+    {"name": "Shopping", "icon_key": "shopping", "color_hex": "#9B7EDE", "counts_as_expense": True},
+    {"name": "Transport", "icon_key": "car", "color_hex": "#4FC3F7", "counts_as_expense": True},
+    {"name": "Bills", "icon_key": "receipt", "color_hex": "#66BB6A", "counts_as_expense": True},
+    {"name": "Health", "icon_key": "favorite", "color_hex": "#EF5350", "counts_as_expense": True},
+    {"name": "Friends & Family", "icon_key": "family", "color_hex": "#FFD54F", "counts_as_expense": False},
+    {"name": "Other", "icon_key": "category", "color_hex": "#90A4AE", "counts_as_expense": True},
+]
+
+VALID_CATEGORIES: set[str] = {str(c["name"]) for c in BUILTIN_CATEGORIES}
+BUILTIN_EXPENSE_FLAGS: dict[str, bool] = {
+    str(c["name"]): bool(c["counts_as_expense"]) for c in BUILTIN_CATEGORIES
 }
 
 _KEYWORD_MAP: list[tuple[str, tuple[str, ...]]] = [
+    (
+        "Entertainment",
+        (
+            "bookmyshow",
+            "pvr",
+            "inox",
+            "cinepolis",
+            "cinema",
+            "movie",
+            "multiplex",
+            "district",
+            "paytm insider",
+            "steam",
+            "playstation",
+            "xbox",
+            "gaming",
+            "wonderla",
+            "imagica",
+            "bowling",
+            "arcade",
+        ),
+    ),
+    (
+        "Laundry",
+        (
+            "laundry",
+            "dry clean",
+            "dryclean",
+            "uclean",
+            "tumbledry",
+            "wash",
+            "ironing",
+            "dhobi",
+            "fabrico",
+            "pressto",
+        ),
+    ),
     (
         "Subscriptions",
         (
@@ -232,18 +277,62 @@ def build_rule_keys(normalized_payee: str, payee_vpa: str | None) -> list[str]:
     return keys
 
 
+async def get_user_category_state(
+    session: AsyncSession, user_id: uuid.UUID
+) -> tuple[dict[str, bool], dict[str, str]]:
+    """Returns ({active_category_name: counts_as_expense}, {builtin_key: active_name})."""
+    rows = (
+        await session.scalars(
+            select(CustomCategory).where(CustomCategory.user_id == user_id)
+        )
+    ).all()
+
+    overrides_by_builtin: dict[str, CustomCategory] = {
+        r.builtin_key: r for r in rows if r.builtin_key
+    }
+
+    flags: dict[str, bool] = {}
+    builtin_name_map: dict[str, str] = {}
+
+    for base in BUILTIN_CATEGORIES:
+        b_key = str(base["name"])
+        ov = overrides_by_builtin.get(b_key)
+        if ov is not None:
+            flags[ov.name] = bool(ov.counts_as_expense)
+            builtin_name_map[b_key] = ov.name
+        else:
+            flags[b_key] = bool(base["counts_as_expense"])
+            builtin_name_map[b_key] = b_key
+
+    for r in rows:
+        if not r.builtin_key:
+            flags[r.name] = bool(r.counts_as_expense)
+
+    return flags, builtin_name_map
+
+
+async def get_user_category_flags(
+    session: AsyncSession, user_id: uuid.UUID
+) -> dict[str, bool]:
+    flags, _ = await get_user_category_state(session, user_id)
+    return flags
+
+
 async def classify_payee(
     session: AsyncSession,
     user_id: uuid.UUID,
     merchant: str,
     payee_vpa: str | None = None,
+    allowed_categories: set[str] | None = None,
+    builtin_name_map: dict[str, str] | None = None,
 ) -> tuple[str, str, str | None]:
     """Returns (category, normalized_payee, normalized_vpa)."""
     norm_name = normalize_payee(merchant)
     norm_vpa = normalize_vpa(payee_vpa)
     keys = build_rule_keys(norm_name, norm_vpa)
+    valid_set = allowed_categories if allowed_categories is not None else VALID_CATEGORIES
+    b_map = builtin_name_map or {}
 
-    # Layer 1: User-specific saved rules (matches VPA first, then display name)
     if keys:
         rows = (
             await session.scalars(
@@ -255,18 +344,17 @@ async def classify_payee(
         ).all()
         by_key = {r.match_key: r.category for r in rows}
         for key in keys:
-            if key in by_key and by_key[key] in VALID_CATEGORIES:
+            if key in by_key and by_key[key] in valid_set:
                 return by_key[key], norm_name, norm_vpa
 
-    # Layer 2: Deterministic Indian merchant/brand keyword matching
     searchable = f"{norm_name} {norm_vpa or ''}".strip()
     for category, keywords in _KEYWORD_MAP:
         for kw in keywords:
             if kw in searchable:
-                return category, norm_name, norm_vpa
+                resolved = b_map.get(category, category)
+                return resolved, norm_name, norm_vpa
 
-    # Layer 3: Safe fallback for unknown personal UPI accounts
-    return "Other", norm_name, norm_vpa
+    return b_map.get("Other", "Other"), norm_name, norm_vpa
 
 
 async def save_merchant_rule(
@@ -275,8 +363,10 @@ async def save_merchant_rule(
     normalized_payee: str,
     payee_vpa: str | None,
     category: str,
+    allowed_categories: set[str] | None = None,
 ) -> None:
-    if category not in VALID_CATEGORIES:
+    valid_set = allowed_categories if allowed_categories is not None else VALID_CATEGORIES
+    if category not in valid_set:
         return
     keys = build_rule_keys(normalized_payee, payee_vpa)
     now = utcnow()

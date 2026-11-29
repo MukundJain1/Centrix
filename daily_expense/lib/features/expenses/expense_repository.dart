@@ -21,16 +21,20 @@ class ExpenseRepository extends ChangeNotifier {
 
   void _syncTodayToNative() {
     final now = DateTime.now();
-    final todayList = on(now);
-    final todayTotal = todayList.fold<double>(0, (sum, e) => sum + e.amount);
+    final todayExpenseList = on(now)
+        .where((e) => ExpenseCategories.countsAsExpense(e.category))
+        .toList();
+    final todayTotal =
+        todayExpenseList.fold<double>(0, (sum, e) => sum + e.amount);
     UpiListenerBridge.instance.syncDailyProgress(
       todaySpent: todayTotal,
-      todayCount: todayList.length,
+      todayCount: todayExpenseList.length,
     );
   }
 
   Future<void> load({bool force = false}) async {
     if (_loaded && !force) return;
+    await loadCategories();
     try {
       final body = await _api.send('GET', '/v1/transactions') as List<dynamic>;
       _expenses = body
@@ -44,48 +48,171 @@ class ExpenseRepository extends ChangeNotifier {
     }
   }
 
-  Future<Map<String, dynamic>?> fetchSummary(String granularity) async {
+  // --------------------------------------------------- Category Management
+
+  Future<void> loadCategories() async {
+    try {
+      final body = await _api.send('GET', '/v1/categories') as List<dynamic>;
+      final parsed = body
+          .map((item) => CategoryMeta.fromJson(item as Map<String, dynamic>))
+          .toList();
+      ExpenseCategories.setCategoriesFromServer(parsed);
+      _syncTodayToNative();
+      notifyListeners();
+    } catch (_) {}
+  }
+
+  Future<CategoryMeta> createCustomCategory({
+    required String name,
+    required String iconKey,
+    required String colorHex,
+    required bool countsAsExpense,
+  }) async {
+    final body = await _api.send(
+      'POST',
+      '/v1/categories',
+      data: {
+        'name': name,
+        'icon_key': iconKey,
+        'color_hex': colorHex,
+        'counts_as_expense': countsAsExpense,
+      },
+    ) as Map<String, dynamic>;
+
+    final created = CategoryMeta.fromJson(body);
+    await loadCategories();
+    return created;
+  }
+
+  Future<CategoryMeta> updateCustomCategory(
+    String categoryId, {
+    String? name,
+    String? iconKey,
+    String? colorHex,
+    bool? countsAsExpense,
+  }) async {
+    final body = await _api.send(
+      'PATCH',
+      '/v1/categories/$categoryId',
+      data: {
+        if (name != null) 'name': name,
+        if (iconKey != null) 'icon_key': iconKey,
+        if (colorHex != null) 'color_hex': colorHex,
+        if (countsAsExpense != null) 'counts_as_expense': countsAsExpense,
+      },
+    ) as Map<String, dynamic>;
+
+    final updated = CategoryMeta.fromJson(body);
+    await loadCategories();
+    await load(force: true);
+    return updated;
+  }
+
+  Future<CategoryMeta> editBuiltinCategory(
+    String builtinKey, {
+    String? name,
+    String? iconKey,
+    String? colorHex,
+    bool? countsAsExpense,
+  }) async {
+    final body = await _api.send(
+      'PUT',
+      '/v1/categories/builtin/${Uri.encodeComponent(builtinKey)}',
+      data: {
+        if (name != null) 'name': name,
+        if (iconKey != null) 'icon_key': iconKey,
+        if (colorHex != null) 'color_hex': colorHex,
+        if (countsAsExpense != null) 'counts_as_expense': countsAsExpense,
+      },
+    ) as Map<String, dynamic>;
+
+    final updated = CategoryMeta.fromJson(body);
+    await loadCategories();
+    await load(force: true);
+    return updated;
+  }
+
+  Future<CategoryMeta> resetBuiltinCategory(String builtinKey) async {
+    final body = await _api.send(
+      'DELETE',
+      '/v1/categories/builtin/${Uri.encodeComponent(builtinKey)}/reset',
+    ) as Map<String, dynamic>;
+
+    final reset = CategoryMeta.fromJson(body);
+    await loadCategories();
+    await load(force: true);
+    return reset;
+  }
+
+  Future<void> deleteCustomCategory(
+    String categoryId, {
+    bool deleteTransactions = false,
+  }) async {
+    final uri = Uri(
+      path: '/v1/categories/$categoryId',
+      queryParameters: {'delete_transactions': '$deleteTransactions'},
+    ).toString();
+    await _api.send('DELETE', uri);
+    await loadCategories();
+    await load(force: true);
+  }
+
+  // --------------------------------------------------- Summary Queries
+
+  Future<Map<String, dynamic>?> fetchSummary({
+    String mode = 'recent',
+    String granularity = 'weekly',
+    int? year,
+    int? month,
+  }) async {
     try {
       final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+      final params = <String, String>{
+        'mode': mode,
+        'granularity': granularity,
+        'tz_offset_minutes': '$offsetMinutes',
+        if (year != null) 'year': '$year',
+        if (month != null) 'month': '$month',
+      };
       final uri = Uri(
         path: '/v1/transactions/summary',
-        queryParameters: {
-          'granularity': granularity,
-          'tz_offset_minutes': '$offsetMinutes',
-        },
+        queryParameters: params,
       ).toString();
       final body = await _api.send('GET', uri);
       if (body is Map<String, dynamic>) return body;
-    } catch (_) {
-      // Fall back to local SummaryCalc when offline.
-    }
+    } catch (_) {}
     return null;
   }
 
-  Future<Map<String, dynamic>?> fetchCategorySummary(
-    String category,
-    String granularity,
-  ) async {
+  Future<Map<String, dynamic>?> fetchCategorySummary({
+    required String category,
+    String mode = 'recent',
+    String granularity = 'weekly',
+    int? year,
+    int? month,
+  }) async {
     try {
       final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+      final params = <String, String>{
+        'mode': mode,
+        'granularity': granularity,
+        'tz_offset_minutes': '$offsetMinutes',
+        if (year != null) 'year': '$year',
+        if (month != null) 'month': '$month',
+      };
       final uri = Uri(
         path:
             '/v1/transactions/summary/category/${Uri.encodeComponent(category)}',
-        queryParameters: {
-          'granularity': granularity,
-          'tz_offset_minutes': '$offsetMinutes',
-        },
+        queryParameters: params,
       ).toString();
       final body = await _api.send('GET', uri);
       if (body is Map<String, dynamic>) return body;
-    } catch (_) {
-      // Fall back to local SummaryCalc when offline.
-    }
+    } catch (_) {}
     return null;
   }
 
-  /// Uploads a PDF, CSV, or XLSX bank statement for parsing & preview without
-  /// saving rows yet. Throws [ApiException] if encrypted or invalid.
+  // --------------------------------------------------- Statement Import
+
   Future<StatementPreview> previewBankStatement({
     required Uint8List bytes,
     required String filename,
@@ -104,8 +231,6 @@ class ExpenseRepository extends ChangeNotifier {
     return StatementPreview.fromJson(body);
   }
 
-  /// Saves approved statement rows under their original dates and refreshes
-  /// the local transaction cache.
   Future<StatementConfirmResult> confirmBankStatement(
     List<StatementRowPreview> selectedRows,
   ) async {
@@ -126,6 +251,8 @@ class ExpenseRepository extends ChangeNotifier {
     await load(force: true);
     return StatementConfirmResult.fromJson(body);
   }
+
+  // --------------------------------------------------- Transaction Mutations
 
   Future<Expense> record({
     required double amount,
@@ -191,8 +318,51 @@ class ExpenseRepository extends ChangeNotifier {
     if (rememberRule) {
       await load(force: true);
     } else {
+      _syncTodayToNative();
       notifyListeners();
     }
+  }
+
+  Future<int> recategorizeMerchant({
+    required String merchant,
+    String? fromCategory,
+    required String toCategory,
+    bool rememberRule = true,
+  }) async {
+    final body = await _api.send(
+      'POST',
+      '/v1/transactions/recategorize-merchant',
+      data: {
+        'merchant': merchant,
+        if (fromCategory != null && fromCategory.isNotEmpty)
+          'from_category': fromCategory,
+        'to_category': toCategory,
+        'remember_rule': rememberRule,
+      },
+    ) as Map<String, dynamic>;
+
+    final count = (body['updated_count'] as num?)?.toInt() ?? 0;
+    await load(force: true);
+    return count;
+  }
+
+  Future<void> deleteTransaction(Expense expense) async {
+    final id = expense.id;
+    if (id == null) return;
+    await _api.send('DELETE', '/v1/transactions/$id');
+    _expenses.removeWhere((e) => e.id == id);
+    _syncTodayToNative();
+    notifyListeners();
+  }
+
+  Future<void> deleteTransactionsInCategory(String category) async {
+    await _api.send(
+      'DELETE',
+      '/v1/transactions/by-category/${Uri.encodeComponent(category)}',
+    );
+    _expenses.removeWhere((e) => e.category == category);
+    _syncTodayToNative();
+    notifyListeners();
   }
 
   void add(Expense expense) {
@@ -232,6 +402,7 @@ class ExpenseRepository extends ChangeNotifier {
     return list;
   }
 
-  double totalOn(DateTime day) =>
-      on(day).fold<double>(0, (sum, e) => sum + e.amount);
+  double totalOn(DateTime day) => on(day)
+      .where((e) => ExpenseCategories.countsAsExpense(e.category))
+      .fold<double>(0, (sum, e) => sum + e.amount);
 }

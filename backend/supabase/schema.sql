@@ -201,3 +201,24 @@ begin
                   public.merchant_rules from anon, authenticated;
   end if;
 end $$;
+
+ALTER TABLE public.transactions
+DROP CONSTRAINT IF EXISTS transactions_category_check;
+
+ALTER TABLE public.transactions
+ADD CONSTRAINT transactions_category_non_empty
+CHECK (char_length(trim(category)) BETWEEN 1 AND 32);
+
+ALTER TABLE public.merchant_rules
+DROP CONSTRAINT IF EXISTS merchant_rules_category_check;
+
+ALTER TABLE public.merchant_rules
+ADD CONSTRAINT merchant_rules_category_non_empty
+CHECK (char_length(trim(category)) BETWEEN 1 AND 32);
+
+ALTER TABLE public.custom_categories
+ADD COLUMN IF NOT EXISTS builtin_key VARCHAR(32) NULL;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_custom_categories_user_builtin
+ON public.custom_categories (user_id, builtin_key)
+WHERE builtin_key IS NOT NULL;

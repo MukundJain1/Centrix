@@ -209,6 +209,7 @@ class SourceBreakdownOut(BaseModel):
     share_pct: int
 
 
+
 class SummaryOut(BaseModel):
     granularity: str
     window_label: str
@@ -225,14 +226,20 @@ class SummaryOut(BaseModel):
     period_budget: float | None
     weekday_avg: float
     weekend_avg: float
+    non_expense_total: float = 0.0
+    non_expense_count: int = 0
+    total_outflow: float = 0.0
     buckets: list[BucketPointOut]
     by_category: list[RankedSpendOut]
     by_merchant: list[RankedSpendOut]
+    by_non_expense_category: list[RankedSpendOut] = []
+    by_non_expense_merchant: list[RankedSpendOut] = []
     by_source: list[SourceBreakdownOut]
 
 
 class CategorySummaryOut(BaseModel):
     category: str
+    counts_as_expense: bool = True
     granularity: str
     window_label: str
     unit: str
@@ -289,3 +296,37 @@ class StatementConfirmOut(BaseModel):
     imported_count: int
     skipped_duplicates: int
     total_imported_amount: float
+
+class CategoryItemOut(BaseModel):
+    id: str | None
+    name: str
+    icon_key: str
+    color_hex: str
+    counts_as_expense: bool
+    is_custom: bool
+
+
+class CustomCategoryIn(BaseModel):
+    name: str = Field(min_length=1, max_length=32)
+    icon_key: str = Field(default="category", max_length=32)
+    color_hex: str = Field(default="#22D0B4", max_length=12)
+    counts_as_expense: bool = True
+
+
+class CustomCategoryUpdateIn(BaseModel):
+    counts_as_expense: bool | None = None
+    name: str | None = Field(default=None, min_length=1, max_length=32)
+    icon_key: str | None = Field(default=None, max_length=32)
+    color_hex: str | None = Field(default=None, max_length=12)
+
+# Append these two Pydantic models to backend/app/schemas.py
+
+class MerchantRecategorizeIn(BaseModel):
+    merchant: str = Field(min_length=1, max_length=120)
+    from_category: str | None = Field(default=None, max_length=32)
+    to_category: str = Field(min_length=1, max_length=32)
+    remember_rule: bool = True
+
+
+class MerchantRecategorizeOut(BaseModel):
+    updated_count: int

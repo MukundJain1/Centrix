@@ -72,6 +72,7 @@ class UserProfile(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
+
 class OtpChallenge(Base):
     __tablename__ = "otp_challenges"
     __table_args__ = (Index("ix_otp_phone_created", "phone_e164", "created_at"),)
@@ -130,6 +131,25 @@ class BaselineItem(Base):
     amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CustomCategory(Base):
+    __tablename__ = "custom_categories"
+    __table_args__ = (
+        UniqueConstraint("user_id", "name", name="uq_custom_categories_user_name"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    builtin_key: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    name: Mapped[str] = mapped_column(String(32))
+    icon_key: Mapped[str] = mapped_column(String(32), default="category")
+    color_hex: Mapped[str] = mapped_column(String(12), default="#22D0B4")
+    counts_as_expense: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
 
 class Transaction(Base):
     __tablename__ = "transactions"

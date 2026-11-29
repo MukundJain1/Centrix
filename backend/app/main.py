@@ -8,7 +8,7 @@ from .config import settings
 from .db import Base, engine
 from .errors import ApiError, api_error_handler, validation_error_handler
 from .routers import auth, baseline
-from .routers import auth, baseline, settings as settings_router, transactions
+from .routers import auth, baseline, settings as settings_router, transactions, categories
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -31,6 +31,7 @@ app.include_router(auth.router)
 app.include_router(baseline.router)
 app.include_router(settings_router.router)
 app.include_router(transactions.router)
+app.include_router(categories.router)
 
 @app.get("/health", tags=["meta"])
 async def health():

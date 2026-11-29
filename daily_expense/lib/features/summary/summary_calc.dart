@@ -1,5 +1,7 @@
 import '../expenses/expense.dart';
 
+enum SummaryRangeMode { recent, month, year, all }
+
 enum Granularity {
   daily('Daily', 'day', 'Last 7 days', 'Today', 'yesterday'),
   weekly('Weekly', 'week', 'Last 6 weeks', 'This week', 'last week'),
@@ -112,9 +114,14 @@ class SummaryReport {
     required this.periodBudget,
     required this.weekdayAvg,
     required this.weekendAvg,
+    required this.nonExpenseTotal,
+    required this.nonExpenseCount,
+    required this.totalOutflow,
     required this.buckets,
     required this.byCategory,
     required this.byMerchant,
+    required this.byNonExpenseCategory,
+    required this.byNonExpenseMerchant,
     required this.bySource,
   });
 
@@ -133,15 +140,25 @@ class SummaryReport {
   final double? periodBudget;
   final double weekdayAvg;
   final double weekendAvg;
+  final double nonExpenseTotal;
+  final int nonExpenseCount;
+  final double totalOutflow;
   final List<BucketPoint> buckets;
   final List<RankedSpend> byCategory;
   final List<RankedSpend> byMerchant;
+  final List<RankedSpend> byNonExpenseCategory;
+  final List<RankedSpend> byNonExpenseMerchant;
   final List<SourceBreakdown> bySource;
 
   factory SummaryReport.fromJson(
     Map<String, dynamic> json,
     Granularity fallbackGranularity,
   ) {
+    final spent = (json['total_spent'] as num?)?.toDouble() ?? 0;
+    final nonExp = (json['non_expense_total'] as num?)?.toDouble() ?? 0;
+    final outflow =
+        (json['total_outflow'] as num?)?.toDouble() ?? (spent + nonExp);
+
     return SummaryReport(
       granularity: fallbackGranularity,
       windowLabel:
@@ -151,7 +168,7 @@ class SummaryReport {
           (json['current_label'] as String?) ?? fallbackGranularity.currentLabel,
       previousLabel: (json['previous_label'] as String?) ??
           fallbackGranularity.previousLabel,
-      totalSpent: (json['total_spent'] as num?)?.toDouble() ?? 0,
+      totalSpent: spent,
       txCount: (json['tx_count'] as num?)?.toInt() ?? 0,
       avgPerBucket: (json['avg_per_bucket'] as num?)?.toDouble() ?? 0,
       currentBucketSpent:
@@ -163,6 +180,9 @@ class SummaryReport {
       periodBudget: (json['period_budget'] as num?)?.toDouble(),
       weekdayAvg: (json['weekday_avg'] as num?)?.toDouble() ?? 0,
       weekendAvg: (json['weekend_avg'] as num?)?.toDouble() ?? 0,
+      nonExpenseTotal: nonExp,
+      nonExpenseCount: (json['non_expense_count'] as num?)?.toInt() ?? 0,
+      totalOutflow: outflow,
       buckets: ((json['buckets'] as List<dynamic>?) ?? [])
           .map((e) => BucketPoint.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -172,6 +192,14 @@ class SummaryReport {
       byMerchant: ((json['by_merchant'] as List<dynamic>?) ?? [])
           .map((e) => RankedSpend.fromJson(e as Map<String, dynamic>))
           .toList(),
+      byNonExpenseCategory:
+          ((json['by_non_expense_category'] as List<dynamic>?) ?? [])
+              .map((e) => RankedSpend.fromJson(e as Map<String, dynamic>))
+              .toList(),
+      byNonExpenseMerchant:
+          ((json['by_non_expense_merchant'] as List<dynamic>?) ?? [])
+              .map((e) => RankedSpend.fromJson(e as Map<String, dynamic>))
+              .toList(),
       bySource: ((json['by_source'] as List<dynamic>?) ?? [])
           .map((e) => SourceBreakdown.fromJson(e as Map<String, dynamic>))
           .toList(),
@@ -182,6 +210,7 @@ class SummaryReport {
 class CategoryReport {
   const CategoryReport({
     required this.category,
+    required this.countsAsExpense,
     required this.granularity,
     required this.windowLabel,
     required this.unit,
@@ -197,6 +226,7 @@ class CategoryReport {
   });
 
   final String category;
+  final bool countsAsExpense;
   final Granularity granularity;
   final String windowLabel;
   final String unit;
@@ -214,6 +244,7 @@ class CategoryReport {
     Map<String, dynamic> json,
     Granularity fallbackGranularity,
   ) {
+    final catName = (json['category'] as String?) ?? 'Other';
     final rawSeries =
         (json['merchant_series'] as Map<String, dynamic>?) ?? const {};
     final parsedSeries = <String, List<double>>{};
@@ -224,7 +255,9 @@ class CategoryReport {
     });
 
     return CategoryReport(
-      category: (json['category'] as String?) ?? 'Other',
+      category: catName,
+      countsAsExpense: (json['counts_as_expense'] as bool?) ??
+          ExpenseCategories.countsAsExpense(catName),
       granularity: fallbackGranularity,
       windowLabel:
           (json['window_label'] as String?) ?? fallbackGranularity.windowLabel,
@@ -249,12 +282,11 @@ class CategoryReport {
   }
 }
 
-/// Local calculation helpers & offline fallback matching the backend.
 class SummaryCalc {
   SummaryCalc._();
 
   static const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  static const _months = [
+  static const monthNames = [
     'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
     'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
   ];
@@ -271,6 +303,67 @@ class SummaryCalc {
       default:
         return 'Manual Entry';
     }
+  }
+
+  static List<TimeBucket> bucketsFor({
+    required SummaryRangeMode mode,
+    required Granularity g,
+    required DateTime now,
+    int? year,
+    int? month,
+    List<Expense> all = const [],
+  }) {
+    final today = DateTime(now.year, now.month, now.day);
+
+    if (mode == SummaryRangeMode.month) {
+      final y = year ?? today.year;
+      final m = month ?? today.month;
+      final start = DateTime(y, m, 1);
+      final end = DateTime(y, m + 1, 1);
+      final out = <TimeBucket>[];
+      var cursor = start;
+      while (cursor.isBefore(end)) {
+        final next = cursor.add(const Duration(days: 7));
+        final segEnd = next.isAfter(end) ? end : next;
+        final lastDay = segEnd.subtract(const Duration(days: 1)).day;
+        out.add(TimeBucket(
+          cursor,
+          segEnd,
+          cursor.day == lastDay ? '${cursor.day}' : '${cursor.day}-$lastDay',
+        ));
+        cursor = segEnd;
+      }
+      return out;
+    }
+
+    if (mode == SummaryRangeMode.year) {
+      final y = year ?? today.year;
+      return List.generate(12, (i) {
+        final start = DateTime(y, i + 1, 1);
+        return TimeBucket(start, DateTime(y, i + 2, 1), monthNames[i]);
+      });
+    }
+
+    if (mode == SummaryRangeMode.all) {
+      var earliest = DateTime(today.year, today.month, 1);
+      for (final e in all) {
+        final d = DateTime(e.date.year, e.date.month, 1);
+        if (d.isBefore(earliest)) earliest = d;
+      }
+      final endAnchor = DateTime(today.year, today.month, 1);
+      final out = <TimeBucket>[];
+      var cursor = earliest;
+      while (!cursor.isAfter(endAnchor)) {
+        final nxt = DateTime(cursor.year, cursor.month + 1, 1);
+        final yrShort = cursor.year.toString().substring(2);
+        out.add(
+            TimeBucket(cursor, nxt, "${monthNames[cursor.month - 1]} '$yrShort"));
+        cursor = nxt;
+      }
+      return out.length > 18 ? out.sublist(out.length - 18) : out;
+    }
+
+    return buckets(g, now);
   }
 
   static List<TimeBucket> buckets(Granularity g, DateTime now) {
@@ -299,7 +392,7 @@ class SummaryCalc {
           return TimeBucket(
             start,
             DateTime(start.year, start.month, start.day + 7),
-            '${start.day} ${_months[start.month - 1]}',
+            '${start.day} ${monthNames[start.month - 1]}',
           );
         });
 
@@ -309,7 +402,7 @@ class SummaryCalc {
           return TimeBucket(
             start,
             DateTime(start.year, start.month + 1, 1),
-            _months[start.month - 1],
+            monthNames[start.month - 1],
           );
         });
     }
@@ -356,10 +449,32 @@ class SummaryCalc {
     ];
   }
 
-  static SummaryReport localReport(List<Expense> all, Granularity g) {
-    final bList = buckets(g, DateTime.now());
-    final win = inWindow(all, bList);
+  static SummaryReport localReport(
+    List<Expense> all, {
+    SummaryRangeMode mode = SummaryRangeMode.recent,
+    Granularity g = Granularity.weekly,
+    int? year,
+    int? month,
+  }) {
+    final now = DateTime.now();
+    final bList = bucketsFor(
+      mode: mode,
+      g: g,
+      now: now,
+      year: year,
+      month: month,
+      all: all,
+    );
+    final inWin = inWindow(all, bList);
+    final win = inWin
+        .where((e) => ExpenseCategories.countsAsExpense(e.category))
+        .toList();
+    final nonExpWin = inWin
+        .where((e) => !ExpenseCategories.countsAsExpense(e.category))
+        .toList();
+
     final winTotal = total(win);
+    final nonExpTotal = total(nonExpWin);
 
     final bAmounts = List<double>.filled(bList.length, 0);
     final bCounts = List<int>.filled(bList.length, 0);
@@ -382,28 +497,42 @@ class SummaryCalc {
     }
 
     final totalDays =
-        bList.last.end.difference(bList.first.start).inDays.clamp(1, 400);
+        bList.last.end.difference(bList.first.start).inDays.clamp(1, 5000);
     var weekendDays = 0;
     for (var d = 0; d < totalDays; d++) {
       if (bList.first.start.add(Duration(days: d)).weekday >= 6) {
         weekendDays++;
       }
     }
-    final weekdayDays = (totalDays - weekendDays).clamp(1, 400);
-    weekendDays = weekendDays.clamp(1, 400);
+    final weekdayDays = (totalDays - weekendDays).clamp(1, 5000);
+    weekendDays = weekendDays.clamp(1, 5000);
 
     final current = bAmounts.last;
     final previous = bAmounts.length >= 2 ? bAmounts[bAmounts.length - 2] : 0.0;
-    final changePct = previous > 0
+    final changePct = (mode == SummaryRangeMode.recent && previous > 0)
         ? ((current - previous) / previous * 100).round()
         : null;
 
     final srcRanked = rankDetailed(win, (e) => sourceLabel(e.source), winTotal);
 
+    final winLabel = mode == SummaryRangeMode.month
+        ? '${monthNames[(month ?? now.month) - 1]} ${year ?? now.year}'
+        : mode == SummaryRangeMode.year
+            ? 'Year ${year ?? now.year}'
+            : mode == SummaryRangeMode.all
+                ? 'All Time'
+                : g.windowLabel;
+
+    final unitLabel = mode == SummaryRangeMode.month
+        ? 'week'
+        : (mode == SummaryRangeMode.year || mode == SummaryRangeMode.all)
+            ? 'month'
+            : g.unit;
+
     return SummaryReport(
       granularity: g,
-      windowLabel: g.windowLabel,
-      unit: g.unit,
+      windowLabel: winLabel,
+      unit: unitLabel,
       currentLabel: g.currentLabel,
       previousLabel: g.previousLabel,
       totalSpent: winTotal,
@@ -416,6 +545,9 @@ class SummaryCalc {
       periodBudget: null,
       weekdayAvg: weekdayTotal / weekdayDays,
       weekendAvg: weekendTotal / weekendDays,
+      nonExpenseTotal: nonExpTotal,
+      nonExpenseCount: nonExpWin.length,
+      totalOutflow: winTotal + nonExpTotal,
       buckets: [
         for (var i = 0; i < bList.length; i++)
           BucketPoint(
@@ -426,6 +558,10 @@ class SummaryCalc {
       ],
       byCategory: rankDetailed(win, (e) => e.category, winTotal),
       byMerchant: rankDetailed(win, (e) => e.merchant, winTotal),
+      byNonExpenseCategory:
+          rankDetailed(nonExpWin, (e) => e.category, nonExpTotal),
+      byNonExpenseMerchant:
+          rankDetailed(nonExpWin, (e) => e.merchant, nonExpTotal),
       bySource: [
         for (final s in srcRanked)
           SourceBreakdown(
@@ -441,12 +577,28 @@ class SummaryCalc {
 
   static CategoryReport localCategoryReport(
     List<Expense> all,
-    String category,
-    Granularity g,
-  ) {
-    final bList = buckets(g, DateTime.now());
+    String category, {
+    SummaryRangeMode mode = SummaryRangeMode.recent,
+    Granularity g = Granularity.weekly,
+    int? year,
+    int? month,
+  }) {
+    final now = DateTime.now();
+    final isExpenseCat = ExpenseCategories.countsAsExpense(category);
+    final bList = bucketsFor(
+      mode: mode,
+      g: g,
+      now: now,
+      year: year,
+      month: month,
+      all: all,
+    );
     final overallWin = inWindow(all, bList);
-    final overallTotal = total(overallWin);
+    final peerTotal = total(
+      overallWin.where(
+        (e) => ExpenseCategories.countsAsExpense(e.category) == isExpenseCat,
+      ),
+    );
 
     final catWin = overallWin.where((e) => e.category == category).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
@@ -468,15 +620,30 @@ class SummaryCalc {
       }
     }
 
+    final winLabel = mode == SummaryRangeMode.month
+        ? '${monthNames[(month ?? now.month) - 1]} ${year ?? now.year}'
+        : mode == SummaryRangeMode.year
+            ? 'Year ${year ?? now.year}'
+            : mode == SummaryRangeMode.all
+                ? 'All Time'
+                : g.windowLabel;
+
+    final unitLabel = mode == SummaryRangeMode.month
+        ? 'week'
+        : (mode == SummaryRangeMode.year || mode == SummaryRangeMode.all)
+            ? 'month'
+            : g.unit;
+
     return CategoryReport(
       category: category,
+      countsAsExpense: isExpenseCat,
       granularity: g,
-      windowLabel: g.windowLabel,
-      unit: g.unit,
+      windowLabel: winLabel,
+      unit: unitLabel,
       categoryTotal: catTotal,
-      overallTotal: overallTotal,
+      overallTotal: peerTotal,
       shareOfOverallPct:
-          overallTotal > 0 ? (catTotal / overallTotal * 100).round() : 0,
+          peerTotal > 0 ? (catTotal / peerTotal * 100).round() : 0,
       txCount: catWin.length,
       avgPerTx: catWin.isNotEmpty ? catTotal / catWin.length : 0,
       buckets: [

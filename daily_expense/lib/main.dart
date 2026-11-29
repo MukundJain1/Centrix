@@ -1,18 +1,55 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'features/auth/auth_screen.dart'; // Ensure this path is correct
+import 'package:flutter/services.dart';
+
+import 'core/theme/colors.dart';
+import 'features/auth/auth_screen.dart';
 
 void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setSystemUIOverlayStyle(
+    const SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: Brightness.light,
+      systemNavigationBarColor: AppColors.background,
+      systemNavigationBarIconBrightness: Brightness.light,
+    ),
+  );
   runApp(const DailyBudgetApp());
 }
 
 class DailyBudgetApp extends StatelessWidget {
-  const DailyBudgetApp({Key? key}) : super(key: key);
+  const DailyBudgetApp({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return const MaterialApp(
+    return MaterialApp(
       debugShowCheckedModeBanner: false,
-      home: AuthScreen(),
+      themeMode: ThemeMode.dark,
+      theme: ThemeData.dark().copyWith(
+        scaffoldBackgroundColor: AppColors.background,
+        canvasColor: AppColors.background,
+        cardColor: AppColors.inputSurface,
+        dialogTheme: const DialogThemeData(
+          backgroundColor: AppColors.inputSurface,
+        ),
+        colorScheme: const ColorScheme.dark(
+          primary: AppColors.primaryAccent,
+          secondary: AppColors.secondaryAccent,
+          surface: AppColors.inputSurface,
+          error: AppColors.danger,
+        ),
+        pageTransitionsTheme: const PageTransitionsTheme(
+          builders: {
+            TargetPlatform.android: FadeUpwardsPageTransitionsBuilder(),
+            TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+            TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+            TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+          },
+        ),
+      ),
+      home: const AuthScreen(),
     );
   }
 }

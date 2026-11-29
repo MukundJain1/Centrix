@@ -9,6 +9,7 @@ import '../auth/data/auth_repository.dart';
 import '../expenses/expense.dart';
 import '../expenses/expense_repository.dart';
 import '../expenses/upi_listener_bridge.dart';
+import '../expenses/widgets/create_category_sheet.dart';
 import '../expenses/widgets/recategorize_sheet.dart';
 import '../onboarding/onboarding_screen.dart';
 import '../profile/edit_profile_screen.dart';
@@ -33,7 +34,6 @@ class _DashboardScreenState extends State<DashboardScreen>
   final _repo = ExpenseRepository.instance;
   bool _revealBalance = false;
 
-  /// Starts as the value from onboarding; changes after Edit Baseline.
   late double _dailyLimit = widget.dailyBudgetLimit;
 
   int _currentIndex = 0;
@@ -82,8 +82,6 @@ class _DashboardScreenState extends State<DashboardScreen>
     }
     if (!mounted) return;
 
-    // Show the skippable Bank Statement Import screen once when a new user
-    // lands with zero transactions so they can jumpstart their history.
     if (_repo.all.isEmpty) {
       final userId = AuthRepository.instance.currentUser.value?.id ?? 'default';
       final key = 'stmt_onboarding_prompt_shown_$userId';
@@ -173,6 +171,11 @@ class _DashboardScreenState extends State<DashboardScreen>
       context,
       MaterialPageRoute(builder: (_) => const StatementImportScreen()),
     );
+  }
+
+  void _openManageCategories() {
+    Navigator.pop(context);
+    showManageCategoriesSheet(context);
   }
 
   Future<void> _logout() async {
@@ -278,7 +281,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                     );
                   },
                 ),
-                const SizedBox(height: 32),
+                const SizedBox(height: 28),
                 ListTile(
                   leading: const Icon(
                     Icons.savings_outlined,
@@ -308,6 +311,21 @@ class _DashboardScreenState extends State<DashboardScreen>
                     color: AppColors.textMuted,
                   ),
                   onTap: () => _openStatementImport(fromModal: true),
+                ),
+                ListTile(
+                  leading: const Icon(
+                    Icons.category_outlined,
+                    color: AppColors.primaryAccent,
+                  ),
+                  title: const Text(
+                    "Custom Categories",
+                    style: TextStyle(color: AppColors.textPrimary),
+                  ),
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    color: AppColors.textMuted,
+                  ),
+                  onTap: _openManageCategories,
                 ),
                 ListTile(
                   leading: const Icon(
@@ -365,7 +383,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                   ),
                   onTap: _logout,
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 16),
               ],
             ),
           ),
@@ -898,6 +916,8 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   Widget _buildTransactionTile(Expense e) {
     final meta = ExpenseCategories.of(e.category);
+    final isExpense = meta.countsAsExpense;
+
     return InkWell(
       borderRadius: BorderRadius.circular(16),
       onTap: () => showRecategorizeSheet(context, e),
@@ -933,21 +953,49 @@ class _DashboardScreenState extends State<DashboardScreen>
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    "${e.category} • ${_formatTime(e.date)}",
-                    style: const TextStyle(
-                      color: AppColors.textMuted,
-                      fontSize: 12,
-                    ),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text(
+                        "${e.category} • ${_formatTime(e.date)}",
+                        style: const TextStyle(
+                          color: AppColors.textMuted,
+                          fontSize: 12,
+                        ),
+                      ),
+                      if (!isExpense)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.warning.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'Excluded',
+                            style: TextStyle(
+                              color: AppColors.warning,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ],
               ),
             ),
             const SizedBox(width: 8),
             Text(
-              "-${_settings.money(e.amount)}",
-              style: const TextStyle(
-                color: AppColors.danger,
+              isExpense
+                  ? "-${_settings.money(e.amount)}"
+                  : _settings.money(e.amount),
+              style: TextStyle(
+                color: isExpense ? AppColors.danger : AppColors.textMuted,
                 fontWeight: FontWeight.bold,
                 fontSize: 16,
               ),
