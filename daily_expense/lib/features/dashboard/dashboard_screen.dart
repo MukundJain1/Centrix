@@ -1,20 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:table_calendar/table_calendar.dart';
 
-import '../expenses/upi_listener_bridge.dart';
-import "../expenses/widgets/recategorize_sheet.dart";
-import '../vault/vault_screen.dart';
 import '../../core/theme/colors.dart';
 import '../auth/auth_screen.dart';
-import '../expenses/expense.dart';
-import '../expenses/expense_repository.dart';
-import '../onboarding/onboarding_screen.dart';
-import '../settings/app_settings.dart';
-import '../settings/settings_screen.dart';
-import '../summary/summary_screen.dart';
 import '../auth/data/auth_models.dart';
 import '../auth/data/auth_repository.dart';
+import '../expenses/expense.dart';
+import '../expenses/expense_repository.dart';
+import '../expenses/upi_listener_bridge.dart';
+import '../expenses/widgets/recategorize_sheet.dart';
+import '../onboarding/onboarding_screen.dart';
 import '../profile/edit_profile_screen.dart';
+import '../settings/app_settings.dart';
+import '../settings/settings_screen.dart';
+import '../statements/statement_import_screen.dart';
+import '../summary/summary_screen.dart';
+import '../vault/vault_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   final double dailyBudgetLimit;
@@ -57,10 +59,9 @@ class _DashboardScreenState extends State<DashboardScreen>
   @override
   void initState() {
     super.initState();
-    _repo.load(force: true);
-    if (AuthRepository.instance.currentUser.value == null) {
-      AuthRepository.instance.me().then((_) {}, onError: (_) {});
-    }
+    _settings.setDailyLimit(_dailyLimit);
+    _initDataAndFirstUsePrompt();
+
     _settings.ensureLoaded().then((_) async {
       await _settings.syncFromServer();
       if (!mounted) return;
@@ -72,6 +73,35 @@ class _DashboardScreenState extends State<DashboardScreen>
     });
     WidgetsBinding.instance.addObserver(this);
     UpiListenerBridge.instance.init();
+  }
+
+  Future<void> _initDataAndFirstUsePrompt() async {
+    await _repo.load(force: true);
+    if (AuthRepository.instance.currentUser.value == null) {
+      await AuthRepository.instance.me().then((_) {}, onError: (_) {});
+    }
+    if (!mounted) return;
+
+    // Show the skippable Bank Statement Import screen once when a new user
+    // lands with zero transactions so they can jumpstart their history.
+    if (_repo.all.isEmpty) {
+      final userId = AuthRepository.instance.currentUser.value?.id ?? 'default';
+      final key = 'stmt_onboarding_prompt_shown_$userId';
+      final prefs = await SharedPreferences.getInstance();
+      final alreadyShown = prefs.getBool(key) ?? false;
+      if (!alreadyShown && mounted) {
+        await prefs.setBool(key, true);
+        if (!mounted) return;
+        await Navigator.push<bool>(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const StatementImportScreen(
+              isOnboardingPrompt: true,
+            ),
+          ),
+        );
+      }
+    }
   }
 
   @override
@@ -117,7 +147,6 @@ class _DashboardScreenState extends State<DashboardScreen>
       _calendarFormat = _calendarFormat == CalendarFormat.week
           ? CalendarFormat.month
           : CalendarFormat.week;
-      // Keep the selected day in view after switching.
       _focusedDay = _selectedDay;
     });
   }
@@ -138,6 +167,14 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
+  void _openStatementImport({bool fromModal = false}) {
+    if (fromModal) Navigator.pop(context);
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const StatementImportScreen()),
+    );
+  }
+
   Future<void> _logout() async {
     await AuthRepository.instance.logout();
     if (!mounted) return;
@@ -149,7 +186,7 @@ class _DashboardScreenState extends State<DashboardScreen>
   }
 
   Future<void> _openEditProfile() async {
-    Navigator.pop(context); // close the profile sheet
+    Navigator.pop(context);
     await Navigator.push<bool>(
       context,
       MaterialPageRoute(builder: (_) => const EditProfileScreen()),
@@ -157,7 +194,7 @@ class _DashboardScreenState extends State<DashboardScreen>
   }
 
   Future<void> _openEditBaseline() async {
-    Navigator.pop(context); // close the profile sheet
+    Navigator.pop(context);
     final newLimit = await Navigator.push<double>(
       context,
       MaterialPageRoute(
@@ -165,12 +202,13 @@ class _DashboardScreenState extends State<DashboardScreen>
       ),
     );
     if (newLimit != null && mounted) {
+      _settings.setDailyLimit(newLimit);
       setState(() => _dailyLimit = newLimit);
     }
   }
 
   void _openSettings() {
-    Navigator.pop(context); // close the profile sheet
+    Navigator.pop(context);
     Navigator.push(
       context,
       MaterialPageRoute(builder: (_) => const SettingsScreen()),
@@ -182,15 +220,14 @@ class _DashboardScreenState extends State<DashboardScreen>
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (context) => Container(
-        padding: const EdgeInsets.all(24),
-        decoration: const BoxDecoration(
-          color: AppColors.background,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
-        ),
+      builder: (context) => Material(
+        color: AppColors.background,
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
+        clipBehavior: Clip.antiAlias,
         child: SafeArea(
           top: false,
           child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -198,7 +235,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                   width: 40,
                   height: 4,
                   decoration: BoxDecoration(
-                    color: Colors.white24,
+                    color: AppColors.sheetHandle,
                     borderRadius: BorderRadius.circular(2),
                   ),
                 ),
@@ -259,6 +296,21 @@ class _DashboardScreenState extends State<DashboardScreen>
                 ),
                 ListTile(
                   leading: const Icon(
+                    Icons.upload_file_rounded,
+                    color: AppColors.primaryAccent,
+                  ),
+                  title: const Text(
+                    "Import Bank Statement",
+                    style: TextStyle(color: AppColors.textPrimary),
+                  ),
+                  trailing: const Icon(
+                    Icons.chevron_right,
+                    color: AppColors.textMuted,
+                  ),
+                  onTap: () => _openStatementImport(fromModal: true),
+                ),
+                ListTile(
+                  leading: const Icon(
                     Icons.person_outline_rounded,
                     color: AppColors.primaryAccent,
                   ),
@@ -305,11 +357,11 @@ class _DashboardScreenState extends State<DashboardScreen>
                 ListTile(
                   leading: const Icon(
                     Icons.logout_rounded,
-                    color: Colors.redAccent,
+                    color: AppColors.danger,
                   ),
                   title: const Text(
                     "Logout",
-                    style: TextStyle(color: Colors.redAccent),
+                    style: TextStyle(color: AppColors.danger),
                   ),
                   onTap: _logout,
                 ),
@@ -339,6 +391,14 @@ class _DashboardScreenState extends State<DashboardScreen>
           ),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Import Bank Statement',
+            onPressed: _openStatementImport,
+            icon: const Icon(
+              Icons.upload_file_rounded,
+              color: AppColors.primaryAccent,
+            ),
+          ),
           IconButton(
             tooltip: 'Savings Vault',
             onPressed: _openVault,
@@ -375,7 +435,6 @@ class _DashboardScreenState extends State<DashboardScreen>
           ),
         ],
       ),
-      // IndexedStack keeps each tab's state (calendar, summary filters).
       body: IndexedStack(
         index: _currentIndex,
         children: [_buildDashboardTab(), const SummaryScreen()],
@@ -411,8 +470,6 @@ class _DashboardScreenState extends State<DashboardScreen>
         final spent = _repo.totalOn(day);
         final txns = _repo.on(day);
 
-        // The whole tab scrolls, so the month calendar never squeezes the
-        // transactions list off the screen.
         return Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
@@ -455,7 +512,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                 ),
                 const SizedBox(height: 12),
                 if (txns.isEmpty)
-                  _buildEmptyState()
+                  _buildEmptyState(hPad)
                 else
                   for (final e in txns)
                     Padding(
@@ -472,29 +529,25 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   // --------------------------------------------------------- budget card
 
-  // --------------------------------------------------------- budget card
-
   Widget _buildBudgetCard(DateTime day, double spent) {
     final limit = _dailyLimit;
     final remaining = limit - spent;
     final shown = remaining < 0 ? 0.0 : remaining;
-    final progress = limit > 0
-        ? (shown / limit).clamp(0.0, 1.0).toDouble()
-        : 0.0;
+    final progress =
+        limit > 0 ? (shown / limit).clamp(0.0, 1.0).toDouble() : 0.0;
     final usedPct = limit > 0 ? spent / limit * 100 : 0.0;
 
     final over = spent > limit;
-    final warn =
-        _settings.budgetAlerts &&
+    final warn = _settings.budgetAlerts &&
         !over &&
         spent > 0 &&
         usedPct >= _settings.alertThreshold;
 
     final barColor = over || progress <= 0
-        ? Colors.redAccent
+        ? AppColors.danger
         : warn
-        ? Colors.amber
-        : AppColors.primaryAccent;
+            ? AppColors.warning
+            : AppColors.primaryAccent;
 
     return Container(
       width: double.infinity,
@@ -538,7 +591,7 @@ class _DashboardScreenState extends State<DashboardScreen>
             child: Text(
               _settings.maskedMoney(shown, reveal: _revealBalance),
               style: TextStyle(
-                color: over ? Colors.redAccent : AppColors.primaryAccent,
+                color: over ? AppColors.danger : AppColors.primaryAccent,
                 fontSize: 36,
                 fontWeight: FontWeight.bold,
               ),
@@ -572,7 +625,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                               ? Icons.error_outline
                               : Icons.warning_amber_rounded,
                           size: 16,
-                          color: over ? Colors.redAccent : Colors.amber,
+                          color: over ? AppColors.danger : AppColors.warning,
                         ),
                         const SizedBox(width: 8),
                         Expanded(
@@ -581,7 +634,8 @@ class _DashboardScreenState extends State<DashboardScreen>
                                 ? 'Over budget by ${_settings.maskedMoney(spent - limit, reveal: _revealBalance)}'
                                 : "You've used ${usedPct.round()}% of this day's budget",
                             style: TextStyle(
-                              color: over ? Colors.redAccent : Colors.amber,
+                              color:
+                                  over ? AppColors.danger : AppColors.warning,
                               fontSize: 13,
                             ),
                           ),
@@ -621,10 +675,9 @@ class _DashboardScreenState extends State<DashboardScreen>
               _focusedDay = focusedDay;
             });
           },
-          // Needed so swiping to another week / month sticks.
           onPageChanged: (focusedDay) => _focusedDay = focusedDay,
           headerStyle: const HeaderStyle(
-            formatButtonVisible: false, // we use our own button below
+            formatButtonVisible: false,
             titleCentered: true,
             titleTextStyle: TextStyle(
               color: AppColors.textPrimary,
@@ -665,7 +718,6 @@ class _DashboardScreenState extends State<DashboardScreen>
             ),
           ),
           calendarBuilders: CalendarBuilders<Expense>(
-            // Dot under days that have spends; red when over budget.
             markerBuilder: (context, day, events) {
               if (events.isEmpty) return null;
               final over = _repo.totalOn(day) > _dailyLimit;
@@ -675,7 +727,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                   width: 6,
                   height: 6,
                   decoration: BoxDecoration(
-                    color: over ? Colors.redAccent : AppColors.primaryAccent,
+                    color: over ? AppColors.danger : AppColors.primaryAccent,
                     shape: BoxShape.circle,
                   ),
                 ),
@@ -705,7 +757,6 @@ class _DashboardScreenState extends State<DashboardScreen>
                 ),
               ),
             ),
-            // Expand / collapse button.
             Material(
               color: AppColors.inputSurface,
               shape: StadiumBorder(
@@ -754,18 +805,18 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   // -------------------------------------------------------- transactions
 
-  Widget _buildEmptyState() {
-    return const Padding(
-      padding: EdgeInsets.symmetric(horizontal: 32, vertical: 32),
+  Widget _buildEmptyState(double hPad) {
+    return Padding(
+      padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
       child: Column(
         children: [
-          Icon(
+          const Icon(
             Icons.self_improvement_rounded,
-            size: 48,
+            size: 44,
             color: AppColors.textMuted,
           ),
-          SizedBox(height: 12),
-          Text(
+          const SizedBox(height: 10),
+          const Text(
             "No spends yet",
             style: TextStyle(
               color: AppColors.textPrimary,
@@ -773,12 +824,73 @@ class _DashboardScreenState extends State<DashboardScreen>
               fontWeight: FontWeight.bold,
             ),
           ),
-          SizedBox(height: 4),
-          Text(
+          const SizedBox(height: 4),
+          const Text(
             "Nothing logged for this day.",
             textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textMuted, fontSize: 13),
           ),
+          if (_repo.all.isEmpty) ...[
+            const SizedBox(height: 20),
+            InkWell(
+              borderRadius: BorderRadius.circular(18),
+              onTap: _openStatementImport,
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: AppColors.inputSurface,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: AppColors.primaryAccent.withValues(alpha: 0.32),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: AppColors.primaryAccent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.upload_file_rounded,
+                        color: AppColors.primaryAccent,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Import bank statement',
+                            style: TextStyle(
+                              color: AppColors.textPrimary,
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'Upload PDF, CSV, or Excel to see past trends instantly.',
+                            style: TextStyle(
+                              color: AppColors.textMuted,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(
+                      Icons.chevron_right_rounded,
+                      color: AppColors.primaryAccent,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -835,7 +947,7 @@ class _DashboardScreenState extends State<DashboardScreen>
             Text(
               "-${_settings.money(e.amount)}",
               style: const TextStyle(
-                color: Colors.redAccent,
+                color: AppColors.danger,
                 fontWeight: FontWeight.bold,
                 fontSize: 16,
               ),

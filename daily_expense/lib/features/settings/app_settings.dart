@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/network/api_client.dart';
 import '../../core/utils/currency_format.dart';
 import '../auth/data/auth_repository.dart';
+import '../expenses/upi_listener_bridge.dart';
 import '../onboarding/budget_storage.dart';
 
 enum GroupingStyle { auto, indian, international }
@@ -11,6 +12,8 @@ enum GroupingStyle { auto, indian, international }
 enum WeekStart { monday, sunday, saturday }
 
 enum CalendarView { week, month }
+
+enum NotificationTone { playful, friendly, direct }
 
 class AppSettings extends ChangeNotifier {
   AppSettings._();
@@ -26,16 +29,30 @@ class AppSettings extends ChangeNotifier {
 
   String currency = '₹';
   int payday = 1;
+  double? dailyLimit;
 
   GroupingStyle grouping = GroupingStyle.auto;
   WeekStart weekStart = WeekStart.monday;
   CalendarView defaultCalendarView = CalendarView.week;
+
+  // Notifications & Tone
+  NotificationTone notificationTone = NotificationTone.friendly;
+  bool autoCaptureNotifications = true;
 
   bool budgetAlerts = true;
   int alertThreshold = 80;
 
   bool dailyReminder = false;
   TimeOfDay reminderTime = const TimeOfDay(hour: 21, minute: 0);
+
+  bool milestoneAlerts = true;
+
+  bool hideNotificationAmounts = true;
+  bool notificationPrivacyAsked = false;
+
+  bool quietHoursEnabled = true;
+  TimeOfDay quietStart = const TimeOfDay(hour: 22, minute: 0); // 10:00 PM
+  TimeOfDay quietEnd = const TimeOfDay(hour: 8, minute: 0); // 8:00 AM
 
   bool appLock = false;
   bool hideBalances = false;
@@ -64,11 +81,23 @@ class AppSettings extends ChangeNotifier {
   String compact(double value) =>
       CurrencyFormat.compact(value, indian: _useIndian);
 
-  // ---- setters (save locally + sync to account) -------------------------
+  /// Formats the user's daily allowance phrasing consistently across the app.
+  String yourTodayBudgetPhrase(double amount) => 'your ${money(amount)} for today';
+
+  // ---- setters (save locally + sync to account & native Android) --------
 
   void setCurrency(String value) {
     currency = value;
     notifyListeners();
+    _syncNativeNotificationConfig();
+  }
+
+  void setDailyLimit(double? limit) {
+    if (limit == null || limit <= 0) return;
+    if (dailyLimit == limit) return;
+    dailyLimit = limit;
+    _saveLocal();
+    _syncNativeNotificationConfig();
   }
 
   void setPayday(int day) => _update(() => payday = day.clamp(1, 31));
@@ -76,18 +105,62 @@ class AppSettings extends ChangeNotifier {
   void setWeekStart(WeekStart v) => _update(() => weekStart = v);
   void setDefaultCalendarView(CalendarView v) =>
       _update(() => defaultCalendarView = v);
+
+  void setNotificationTone(NotificationTone v) =>
+      _update(() => notificationTone = v, pushServer: false);
+  void setAutoCaptureNotifications(bool v) =>
+      _update(() => autoCaptureNotifications = v, pushServer: false);
   void setBudgetAlerts(bool v) => _update(() => budgetAlerts = v);
   void setAlertThreshold(int v) => _update(() => alertThreshold = v);
   void setDailyReminder(bool v) => _update(() => dailyReminder = v);
   void setReminderTime(TimeOfDay v) => _update(() => reminderTime = v);
+  void setMilestoneAlerts(bool v) =>
+      _update(() => milestoneAlerts = v, pushServer: false);
+
+  void setHideNotificationAmounts(bool v) {
+    _update(() {
+      hideNotificationAmounts = v;
+      notificationPrivacyAsked = true;
+    }, pushServer: false);
+  }
+
+  void setQuietHoursEnabled(bool v) =>
+      _update(() => quietHoursEnabled = v, pushServer: false);
+  void setQuietStart(TimeOfDay v) =>
+      _update(() => quietStart = v, pushServer: false);
+  void setQuietEnd(TimeOfDay v) =>
+      _update(() => quietEnd = v, pushServer: false);
+
   void setAppLock(bool v) => _update(() => appLock = v);
   void setHideBalances(bool v) => _update(() => hideBalances = v);
 
-  void _update(VoidCallback change) {
+  void _update(VoidCallback change, {bool pushServer = true}) {
     change();
     notifyListeners();
     _saveLocal();
-    _pushToServer();
+    _syncNativeNotificationConfig();
+    if (pushServer) {
+      _pushToServer();
+    }
+  }
+
+  Future<void> _syncNativeNotificationConfig() {
+    return UpiListenerBridge.instance.syncNotificationConfig(
+      tone: notificationTone.name,
+      autoCaptureEnabled: autoCaptureNotifications,
+      budgetAlertsEnabled: budgetAlerts,
+      alertThreshold: alertThreshold,
+      dailyReminderEnabled: dailyReminder,
+      reminderMinutes: reminderTime.hour * 60 + reminderTime.minute,
+      milestoneEnabled: milestoneAlerts,
+      hideAmounts: hideNotificationAmounts,
+      quietEnabled: quietHoursEnabled,
+      quietStartMinutes: quietStart.hour * 60 + quietStart.minute,
+      quietEndMinutes: quietEnd.hour * 60 + quietEnd.minute,
+      currency: currency,
+      indianGrouping: _useIndian,
+      dailyLimit: dailyLimit,
+    );
   }
 
   // ---- server sync ------------------------------------------------------
@@ -98,6 +171,7 @@ class AppSettings extends ChangeNotifier {
       _applyServerJson(body);
       notifyListeners();
       await _saveLocal();
+      await _syncNativeNotificationConfig();
     } catch (_) {
       // Keep cached values if offline.
     }
@@ -107,8 +181,16 @@ class AppSettings extends ChangeNotifier {
     final body =
         await _api.send('POST', '/v1/settings/reset') as Map<String, dynamic>;
     _applyServerJson(body);
+    notificationTone = NotificationTone.friendly;
+    autoCaptureNotifications = true;
+    milestoneAlerts = true;
+    hideNotificationAmounts = true;
+    quietHoursEnabled = true;
+    quietStart = const TimeOfDay(hour: 22, minute: 0);
+    quietEnd = const TimeOfDay(hour: 8, minute: 0);
     notifyListeners();
     await _saveLocal();
+    await _syncNativeNotificationConfig();
   }
 
   Future<void> _pushToServer() async {
@@ -182,6 +264,13 @@ class AppSettings extends ChangeNotifier {
         p.getInt('st_calendar_view'),
         defaultCalendarView,
       );
+      notificationTone = _enumAt(
+        NotificationTone.values,
+        p.getInt('st_notif_tone'),
+        notificationTone,
+      );
+      autoCaptureNotifications =
+          p.getBool('st_auto_capture_notif') ?? autoCaptureNotifications;
       budgetAlerts = p.getBool('st_alerts') ?? budgetAlerts;
       alertThreshold = p.getInt('st_threshold') ?? alertThreshold;
       dailyReminder = p.getBool('st_reminder') ?? dailyReminder;
@@ -189,9 +278,27 @@ class AppSettings extends ChangeNotifier {
       if (minutes != null) {
         reminderTime = TimeOfDay(hour: minutes ~/ 60, minute: minutes % 60);
       }
+      milestoneAlerts = p.getBool('st_milestone_alerts') ?? milestoneAlerts;
+      hideNotificationAmounts =
+          p.getBool('st_hide_notif_amounts') ?? hideNotificationAmounts;
+      notificationPrivacyAsked =
+          p.getBool('st_notif_privacy_asked') ?? notificationPrivacyAsked;
+      quietHoursEnabled = p.getBool('st_quiet_enabled') ?? quietHoursEnabled;
+      final qStart = p.getInt('st_quiet_start');
+      if (qStart != null) {
+        quietStart = TimeOfDay(hour: qStart ~/ 60, minute: qStart % 60);
+      }
+      final qEnd = p.getInt('st_quiet_end');
+      if (qEnd != null) {
+        quietEnd = TimeOfDay(hour: qEnd ~/ 60, minute: qEnd % 60);
+      }
       appLock = p.getBool('st_app_lock') ?? appLock;
       hideBalances = p.getBool('st_hide_balances') ?? hideBalances;
       payday = p.getInt('st_payday') ?? payday;
+      final savedLimit = p.getDouble('st_daily_limit');
+      if (savedLimit != null && savedLimit > 0) {
+        dailyLimit = savedLimit;
+      }
     } catch (_) {}
 
     final me = AuthRepository.instance.currentUser.value;
@@ -207,6 +314,7 @@ class AppSettings extends ChangeNotifier {
     }
 
     notifyListeners();
+    await _syncNativeNotificationConfig();
   }
 
   Future<void> _saveLocal() async {
@@ -215,6 +323,8 @@ class AppSettings extends ChangeNotifier {
       await p.setInt('st_grouping', grouping.index);
       await p.setInt('st_week_start', weekStart.index);
       await p.setInt('st_calendar_view', defaultCalendarView.index);
+      await p.setInt('st_notif_tone', notificationTone.index);
+      await p.setBool('st_auto_capture_notif', autoCaptureNotifications);
       await p.setBool('st_alerts', budgetAlerts);
       await p.setInt('st_threshold', alertThreshold);
       await p.setBool('st_reminder', dailyReminder);
@@ -222,9 +332,18 @@ class AppSettings extends ChangeNotifier {
         'st_reminder_minutes',
         reminderTime.hour * 60 + reminderTime.minute,
       );
+      await p.setBool('st_milestone_alerts', milestoneAlerts);
+      await p.setBool('st_hide_notif_amounts', hideNotificationAmounts);
+      await p.setBool('st_notif_privacy_asked', notificationPrivacyAsked);
+      await p.setBool('st_quiet_enabled', quietHoursEnabled);
+      await p.setInt('st_quiet_start', quietStart.hour * 60 + quietStart.minute);
+      await p.setInt('st_quiet_end', quietEnd.hour * 60 + quietEnd.minute);
       await p.setBool('st_app_lock', appLock);
       await p.setBool('st_hide_balances', hideBalances);
       await p.setInt('st_payday', payday);
+      if (dailyLimit != null && dailyLimit! > 0) {
+        await p.setDouble('st_daily_limit', dailyLimit!);
+      }
     } catch (_) {}
   }
 }

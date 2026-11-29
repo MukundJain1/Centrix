@@ -96,6 +96,95 @@ class UpiListenerBridge {
     }
   }
 
+  Future<bool> isPostNotificationGranted() async {
+    if (!isSupported) return false;
+    try {
+      final granted =
+          await _channel.invokeMethod<bool>('isPostNotificationGranted');
+      return granted ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> requestPostNotificationPermission() async {
+    if (!isSupported) return false;
+    try {
+      final granted = await _channel
+          .invokeMethod<bool>('requestPostNotificationPermission');
+      return granted ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> syncNotificationConfig({
+    required String tone,
+    required bool autoCaptureEnabled,
+    required bool budgetAlertsEnabled,
+    required int alertThreshold,
+    required bool dailyReminderEnabled,
+    required int reminderMinutes,
+    required bool milestoneEnabled,
+    required bool hideAmounts,
+    required bool quietEnabled,
+    required int quietStartMinutes,
+    required int quietEndMinutes,
+    required String currency,
+    required bool indianGrouping,
+    double? dailyLimit,
+  }) async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('syncNotificationConfig', {
+        'tone': tone,
+        'auto_capture_enabled': autoCaptureEnabled,
+        'budget_alerts_enabled': budgetAlertsEnabled,
+        'alert_threshold': alertThreshold,
+        'daily_reminder_enabled': dailyReminderEnabled,
+        'reminder_minutes': reminderMinutes,
+        'milestone_enabled': milestoneEnabled,
+        'hide_amounts': hideAmounts,
+        'quiet_enabled': quietEnabled,
+        'quiet_start_minutes': quietStartMinutes,
+        'quiet_end_minutes': quietEndMinutes,
+        'currency': currency,
+        'indian_grouping': indianGrouping,
+        'daily_limit': dailyLimit,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> syncDailyProgress({
+    required double todaySpent,
+    required int todayCount,
+  }) async {
+    if (!isSupported) return;
+    try {
+      await _channel.invokeMethod('syncDailyProgress', {
+        'today_spent': todaySpent,
+        'today_count': todayCount,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> sendPreviewNotification() async {
+    if (!isSupported) return;
+    await _channel.invokeMethod('sendPreviewNotification');
+  }
+
+  Future<Map<String, int>> getYearInReviewStats() async {
+    if (!isSupported) return const {};
+    try {
+      final raw = await _channel
+          .invokeMethod<Map<dynamic, dynamic>>('getYearInReviewStats');
+      if (raw == null) return const {};
+      return raw.map((k, v) => MapEntry(k.toString(), (v as num).toInt()));
+    } catch (_) {
+      return const {};
+    }
+  }
+
   Future<void> openAppSettings() async {
     if (!isSupported) return;
     await _channel.invokeMethod('openAppSettings');

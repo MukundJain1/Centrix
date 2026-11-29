@@ -56,6 +56,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
       _loading = false;
       if (raw != null) {
         _remoteReport = SummaryReport.fromJson(raw, _granularity);
+        AppSettings.instance.setDailyLimit(_remoteReport?.dailyLimit);
       }
     });
   }

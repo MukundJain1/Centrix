@@ -246,3 +246,46 @@ class CategorySummaryOut(BaseModel):
     merchant_series: dict[str, list[float]]
     transactions: list[TransactionOut]
 
+# Append these Pydantic models to backend/app/schemas.py
+
+class StatementRowPreviewOut(BaseModel):
+    row_index: int
+    occurred_date: str  # YYYY-MM-DD
+    amount: float
+    merchant: str
+    payee_vpa: str | None
+    utr_ref: str | None
+    suggested_category: str
+    is_duplicate: bool
+    raw_narration: str
+
+
+class StatementPreviewOut(BaseModel):
+    file_name: str
+    detected_format: str
+    total_rows_parsed: int
+    new_count: int
+    duplicate_count: int
+    total_new_amount: float
+    rows: list[StatementRowPreviewOut]
+
+
+class StatementConfirmRowIn(BaseModel):
+    occurred_date: str = Field(min_length=10, max_length=10)
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    merchant: str = Field(min_length=1, max_length=120)
+    payee_vpa: str | None = Field(default=None, max_length=120)
+    utr_ref: str | None = Field(default=None, max_length=64)
+    category: str = Field(min_length=1, max_length=32)
+    raw_narration: str | None = None
+    remember_category: bool = False
+
+
+class StatementConfirmIn(BaseModel):
+    rows: list[StatementConfirmRowIn]
+
+
+class StatementConfirmOut(BaseModel):
+    imported_count: int
+    skipped_duplicates: int
+    total_imported_amount: float

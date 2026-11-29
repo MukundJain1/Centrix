@@ -1,7 +1,11 @@
+import 'dart:typed_data';
+
 import 'package:flutter/foundation.dart';
 
 import '../../core/network/api_client.dart';
+import '../statements/statement_models.dart';
 import 'expense.dart';
+import 'upi_listener_bridge.dart';
 
 class ExpenseRepository extends ChangeNotifier {
   ExpenseRepository._();
@@ -15,6 +19,16 @@ class ExpenseRepository extends ChangeNotifier {
   List<Expense> get all => List.unmodifiable(_expenses);
   bool get isLoaded => _loaded;
 
+  void _syncTodayToNative() {
+    final now = DateTime.now();
+    final todayList = on(now);
+    final todayTotal = todayList.fold<double>(0, (sum, e) => sum + e.amount);
+    UpiListenerBridge.instance.syncDailyProgress(
+      todaySpent: todayTotal,
+      todayCount: todayList.length,
+    );
+  }
+
   Future<void> load({bool force = false}) async {
     if (_loaded && !force) return;
     try {
@@ -23,6 +37,7 @@ class ExpenseRepository extends ChangeNotifier {
           .map((item) => Expense.fromJson(item as Map<String, dynamic>))
           .toList();
       _loaded = true;
+      _syncTodayToNative();
       notifyListeners();
     } catch (_) {
       // Keep existing in-memory list if offline.
@@ -69,8 +84,49 @@ class ExpenseRepository extends ChangeNotifier {
     return null;
   }
 
-  /// Records a spend on the backend (with auto-categorization & deduplication)
-  /// and updates local listeners immediately.
+  /// Uploads a PDF, CSV, or XLSX bank statement for parsing & preview without
+  /// saving rows yet. Throws [ApiException] if encrypted or invalid.
+  Future<StatementPreview> previewBankStatement({
+    required Uint8List bytes,
+    required String filename,
+    String? password,
+  }) async {
+    final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+    final body = await _api.uploadFile(
+      '/v1/transactions/import/preview',
+      bytes: bytes,
+      filename: filename,
+      fields: {
+        'tz_offset_minutes': offsetMinutes,
+        if (password != null && password.isNotEmpty) 'password': password,
+      },
+    ) as Map<String, dynamic>;
+    return StatementPreview.fromJson(body);
+  }
+
+  /// Saves approved statement rows under their original dates and refreshes
+  /// the local transaction cache.
+  Future<StatementConfirmResult> confirmBankStatement(
+    List<StatementRowPreview> selectedRows,
+  ) async {
+    final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+    final uri = Uri(
+      path: '/v1/transactions/import/confirm',
+      queryParameters: {'tz_offset_minutes': '$offsetMinutes'},
+    ).toString();
+
+    final body = await _api.send(
+      'POST',
+      uri,
+      data: {
+        'rows': [for (final r in selectedRows) r.toConfirmJson()],
+      },
+    ) as Map<String, dynamic>;
+
+    await load(force: true);
+    return StatementConfirmResult.fromJson(body);
+  }
+
   Future<Expense> record({
     required double amount,
     required String merchant,
@@ -103,12 +159,11 @@ class ExpenseRepository extends ChangeNotifier {
     } else {
       _expenses.insert(0, saved);
     }
+    _syncTodayToNative();
     notifyListeners();
     return saved;
   }
 
-  /// Updates a transaction's category and optionally saves a permanent rule
-  /// for this merchant/VPA on the backend.
   Future<void> recategorize(
     Expense expense,
     String newCategory, {
@@ -134,7 +189,6 @@ class ExpenseRepository extends ChangeNotifier {
     }
 
     if (rememberRule) {
-      // Refresh list so any past 'Other' spends from this payee also update.
       await load(force: true);
     } else {
       notifyListeners();
@@ -143,6 +197,7 @@ class ExpenseRepository extends ChangeNotifier {
 
   void add(Expense expense) {
     _expenses.insert(0, expense);
+    _syncTodayToNative();
     notifyListeners();
     record(
       amount: expense.amount,
@@ -158,6 +213,7 @@ class ExpenseRepository extends ChangeNotifier {
   Future<void> clearAll() async {
     await _api.send('DELETE', '/v1/transactions');
     _expenses = [];
+    _syncTodayToNative();
     notifyListeners();
   }
 

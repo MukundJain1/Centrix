@@ -8,7 +8,9 @@ import '../auth/widgets/pin_verify_sheet.dart';
 import '../expenses/expense_repository.dart';
 import '../expenses/upi_listener_bridge.dart';
 import 'app_settings.dart';
+import 'widgets/notification_privacy_sheet.dart';
 import 'widgets/settings_widgets.dart';
+import '../statements/statement_import_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -56,8 +58,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (_awaitingNotifGrant) {
       _awaitingNotifGrant = false;
       if (notifOk) {
-        await UpiListenerBridge.instance
-            .setTrackingMode(AutoTrackingMode.notification);
+        await UpiListenerBridge.instance.setTrackingMode(
+          AutoTrackingMode.notification,
+        );
         effectiveMode = AutoTrackingMode.notification;
       }
     }
@@ -79,11 +82,83 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   bool get _isNotifActive =>
-      _selectedMode == AutoTrackingMode.notification &&
-      _notifPermissionGranted;
+      _selectedMode == AutoTrackingMode.notification && _notifPermissionGranted;
 
   bool get _isSmsActive =>
       _selectedMode == AutoTrackingMode.sms && _smsPermissionGranted;
+
+  // ----------------------------------------- Notification Permission & Setup
+
+  Future<bool> _prepareNotifications(BuildContext context) async {
+    if (UpiListenerBridge.instance.isSupported) {
+      final granted = await UpiListenerBridge.instance
+          .requestPostNotificationPermission();
+      if (!granted && context.mounted) {
+        AppSnackbar.warning(
+          context,
+          'Allow notifications in Phone Settings so alerts can appear.',
+        );
+      }
+    }
+    if (context.mounted) {
+      await askNotificationPrivacyIfNeeded(context);
+    }
+    return true;
+  }
+
+  Future<void> _onToggleAutoCaptureNotif(
+    BuildContext context,
+    AppSettings s,
+    bool next,
+  ) async {
+    if (next) {
+      await _prepareNotifications(context);
+    }
+    s.setAutoCaptureNotifications(next);
+  }
+
+  Future<void> _onToggleBudgetAlerts(
+    BuildContext context,
+    AppSettings s,
+    bool next,
+  ) async {
+    if (next) {
+      await _prepareNotifications(context);
+    }
+    s.setBudgetAlerts(next);
+  }
+
+  Future<void> _onToggleDailyReminder(
+    BuildContext context,
+    AppSettings s,
+    bool next,
+  ) async {
+    if (next) {
+      await _prepareNotifications(context);
+    }
+    s.setDailyReminder(next);
+  }
+
+  Future<void> _onToggleMilestones(
+    BuildContext context,
+    AppSettings s,
+    bool next,
+  ) async {
+    if (next) {
+      await _prepareNotifications(context);
+    }
+    s.setMilestoneAlerts(next);
+  }
+
+  Future<void> _sendSampleNotification(BuildContext context) async {
+    await _prepareNotifications(context);
+    await UpiListenerBridge.instance.sendPreviewNotification();
+    if (context.mounted) {
+      AppSnackbar.success(context, 'Sample notification sent!');
+    }
+  }
+
+  // ----------------------------------------- Auto-Tracking Source Selection
 
   Future<void> _confirmDisableAutoTracking(BuildContext context) async {
     final turnOff = await showDialog<bool>(
@@ -124,8 +199,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
-  // ----------------------------------------- Option 1: Notification Access
-
   Future<void> _selectNotificationMode(BuildContext context) async {
     if (_isNotifActive) {
       await _confirmDisableAutoTracking(context);
@@ -144,18 +217,15 @@ class _SettingsScreenState extends State<SettingsScreen>
         points: const [
           _TrustPoint(
             icon: Icons.payments_outlined,
-            text:
-                'We only parse payment alerts from UPI & bank apps (super.money, GPay, PhonePe, Paytm, BHIM & banks) to log your expenses.',
+            text: 'We only parse payment alerts from UPI & bank apps (super.money, GPay, PhonePe, Paytm, BHIM & banks) to log your expenses.',
           ),
           _TrustPoint(
             icon: Icons.visibility_off_outlined,
-            text:
-                'We never read or track personal messages, WhatsApp chats, contacts, or OTPs—all other notifications are completely ignored on your phone.',
+            text: 'We never read or track personal messages, WhatsApp chats, contacts, or OTPs—all other notifications are completely ignored on your phone.',
           ),
           _TrustPoint(
             icon: Icons.lock_outline_rounded,
-            text:
-                'Android shows one standard system warning for all finance apps, but we use no other access—we never dismiss alerts, touch calls, or change phone settings.',
+            text: 'Android shows one standard system warning for all finance apps, but we use no other access—we never dismiss alerts, touch calls, or change phone settings.',
           ),
         ],
         primaryLabel: _notifPermissionGranted
@@ -166,10 +236,13 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
 
     if (proceed != true || !context.mounted) return;
+    await _prepareNotifications(context);
+    if (!context.mounted) return;
 
     if (_notifPermissionGranted) {
-      await UpiListenerBridge.instance
-          .setTrackingMode(AutoTrackingMode.notification);
+      await UpiListenerBridge.instance.setTrackingMode(
+        AutoTrackingMode.notification,
+      );
       await _refreshTrackingState();
       if (context.mounted) {
         AppSnackbar.success(
@@ -200,8 +273,6 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
-  // ----------------------------------------- Option 2: Bank SMS Alerts
-
   Future<void> _selectSmsMode(BuildContext context) async {
     if (_isSmsActive) {
       await _confirmDisableAutoTracking(context);
@@ -220,18 +291,15 @@ class _SettingsScreenState extends State<SettingsScreen>
         points: const [
           _TrustPoint(
             icon: Icons.account_balance_outlined,
-            text:
-                'Please make sure SMS transaction alerts are active with your bank so debit messages arrive properly.',
+            text: 'Please make sure SMS transaction alerts are active with your bank so debit messages arrive properly.',
           ),
           _TrustPoint(
             icon: Icons.lock_outline_rounded,
-            text:
-                'Only official bank debit headers (like HDFCBK, SBIUPI, ICICIB) are parsed on-device. Personal chats and OTPs are completely ignored.',
+            text: 'Only official bank debit headers (like HDFCBK, SBIUPI, ICICIB) are parsed on-device. Personal chats and OTPs are completely ignored.',
           ),
           _TrustPoint(
             icon: Icons.check_circle_outline_rounded,
-            text:
-                'Selecting this option uses only Bank SMS and pauses Notification Access so nothing is tracked twice.',
+            text: 'Selecting this option uses only Bank SMS and pauses Notification Access so nothing is tracked twice.',
           ),
         ],
         primaryLabel: _smsPermissionGranted
@@ -242,6 +310,8 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
 
     if (proceed != true || !context.mounted) return;
+    await _prepareNotifications(context);
+    if (!context.mounted) return;
 
     try {
       if (_smsPermissionGranted) {
@@ -416,10 +486,13 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
-  Future<void> _pickReminderTime(BuildContext context, AppSettings s) async {
-    final picked = await showTimePicker(
+  Future<TimeOfDay?> _showDarkTimePicker(
+    BuildContext context,
+    TimeOfDay initial,
+  ) {
+    return showTimePicker(
       context: context,
-      initialTime: s.reminderTime,
+      initialTime: initial,
       builder: (context, child) {
         return Theme(
           data: ThemeData.dark().copyWith(
@@ -432,7 +505,21 @@ class _SettingsScreenState extends State<SettingsScreen>
         );
       },
     );
+  }
+
+  Future<void> _pickReminderTime(BuildContext context, AppSettings s) async {
+    final picked = await _showDarkTimePicker(context, s.reminderTime);
     if (picked != null) s.setReminderTime(picked);
+  }
+
+  Future<void> _pickQuietStart(BuildContext context, AppSettings s) async {
+    final picked = await _showDarkTimePicker(context, s.quietStart);
+    if (picked != null) s.setQuietStart(picked);
+  }
+
+  Future<void> _pickQuietEnd(BuildContext context, AppSettings s) async {
+    final picked = await _showDarkTimePicker(context, s.quietEnd);
+    if (picked != null) s.setQuietEnd(picked);
   }
 
   Future<void> _confirmResetSettings(
@@ -448,7 +535,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           style: TextStyle(color: AppColors.textPrimary),
         ),
         content: const Text(
-          'All display, calendar, alert, and privacy settings will return to their default values.',
+          'All display, calendar, notification, and privacy settings will return to their default values.',
           style: TextStyle(color: AppColors.textMuted),
         ),
         actions: [
@@ -552,10 +639,24 @@ class _SettingsScreenState extends State<SettingsScreen>
     }
   }
 
+  String _toneSubtitle(NotificationTone tone) {
+    switch (tone) {
+      case NotificationTone.playful:
+        return 'Witty roommate vibe ("Caught that Swiggy order 🍕")';
+      case NotificationTone.friendly:
+        return 'Warm & supportive ("Logged ₹240 at Swiggy under Food")';
+      case NotificationTone.direct:
+        return 'Crisp & minimal ("₹240 · Swiggy (Food)")';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = AppSettings.instance;
     final hPad = MediaQuery.sizeOf(context).width < 360 ? 16.0 : 20.0;
+    final budgetPhrase = settings.dailyLimit != null && settings.dailyLimit! > 0
+        ? settings.yourTodayBudgetPhrase(settings.dailyLimit!)
+        : 'your budget for today';
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -609,12 +710,106 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ],
                       ),
                     SettingsSection(
+                      title: 'Notifications & Tone',
+                      children: [
+                        SettingsChoiceTile<NotificationTone>(
+                          title: 'Message tone',
+                          subtitle: _toneSubtitle(settings.notificationTone),
+                          value: settings.notificationTone,
+                          options: const {
+                            NotificationTone.playful: 'Playful',
+                            NotificationTone.friendly: 'Friendly',
+                            NotificationTone.direct: 'Just the facts',
+                          },
+                          onChanged: settings.setNotificationTone,
+                        ),
+                        SettingsSwitchTile(
+                          title: 'Auto-capture expense alerts',
+                          subtitle: 'Notify when a UPI or bank spend is logged automatically',
+                          value: settings.autoCaptureNotifications,
+                          onChanged: (v) =>
+                              _onToggleAutoCaptureNotif(context, settings, v),
+                        ),
+                        SettingsSwitchTile(
+                          title: 'Budget threshold alerts',
+                          subtitle:
+                              'Warn me when spending crosses my chosen % of $budgetPhrase',
+                          value: settings.budgetAlerts,
+                          onChanged: (v) =>
+                              _onToggleBudgetAlerts(context, settings, v),
+                        ),
+                        SettingsSliderTile(
+                          title: 'Warn me at',
+                          valueLabel: '${settings.alertThreshold}% used',
+                          value: settings.alertThreshold.toDouble(),
+                          min: 50,
+                          max: 100,
+                          divisions: 10,
+                          enabled: settings.budgetAlerts,
+                          onChanged: (v) =>
+                              settings.setAlertThreshold(v.round()),
+                        ),
+                        SettingsSwitchTile(
+                          title: 'Daily check-in reminder',
+                          subtitle:
+                              'End-of-day wrap-up comparing spends against $budgetPhrase',
+                          value: settings.dailyReminder,
+                          onChanged: (v) =>
+                              _onToggleDailyReminder(context, settings, v),
+                        ),
+                        SettingsActionTile(
+                          title: 'Reminder time',
+                          value: settings.reminderTime.format(context),
+                          enabled: settings.dailyReminder,
+                          onTap: () => _pickReminderTime(context, settings),
+                        ),
+                        SettingsSwitchTile(
+                          title: 'Milestone celebrations',
+                          subtitle: 'Celebrate zero-spend days, streaks & tracking milestones',
+                          value: settings.milestoneAlerts,
+                          onChanged: (v) =>
+                              _onToggleMilestones(context, settings, v),
+                        ),
+                        SettingsSwitchTile(
+                          title: 'Hide amounts on lock screen',
+                          subtitle: 'Masks rupee amounts in notification previews for privacy',
+                          value: settings.hideNotificationAmounts,
+                          onChanged: settings.setHideNotificationAmounts,
+                        ),
+                        SettingsSwitchTile(
+                          title: 'Quiet hours',
+                          subtitle:
+                              'Log spends silently without buzzing (${settings.quietStart.format(context)} – ${settings.quietEnd.format(context)})',
+                          value: settings.quietHoursEnabled,
+                          onChanged: settings.setQuietHoursEnabled,
+                        ),
+                        SettingsActionTile(
+                          title: 'Quiet hours start',
+                          value: settings.quietStart.format(context),
+                          enabled: settings.quietHoursEnabled,
+                          onTap: () => _pickQuietStart(context, settings),
+                        ),
+                        SettingsActionTile(
+                          title: 'Quiet hours end',
+                          value: settings.quietEnd.format(context),
+                          enabled: settings.quietHoursEnabled,
+                          onTap: () => _pickQuietEnd(context, settings),
+                        ),
+                        if (UpiListenerBridge.instance.isSupported)
+                          SettingsActionTile(
+                            title: 'Preview notification',
+                            subtitle: 'Send a sample alert using your selected tone & lock-screen setting',
+                            value: 'Test',
+                            onTap: () => _sendSampleNotification(context),
+                          ),
+                      ],
+                    ),
+                    SettingsSection(
                       title: 'Display & Privacy',
                       children: [
                         SettingsSwitchTile(
                           title: 'Hide balances by default',
-                          subtitle:
-                              'Masks dashboard amounts until tapped (PIN required to enable)',
+                          subtitle: 'Masks dashboard amounts until tapped (PIN required to enable)',
                           value: settings.hideBalances,
                           onChanged: (v) =>
                               _toggleHideBalances(context, settings, v),
@@ -670,45 +865,6 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ],
                     ),
                     SettingsSection(
-                      title: 'Budget alerts',
-                      children: [
-                        SettingsSwitchTile(
-                          title: 'Warn me near my daily budget',
-                          subtitle: 'Shows a warning on the dashboard card',
-                          value: settings.budgetAlerts,
-                          onChanged: settings.setBudgetAlerts,
-                        ),
-                        SettingsSliderTile(
-                          title: 'Warn me at',
-                          valueLabel: '${settings.alertThreshold}% used',
-                          value: settings.alertThreshold.toDouble(),
-                          min: 50,
-                          max: 100,
-                          divisions: 10,
-                          enabled: settings.budgetAlerts,
-                          onChanged: (v) =>
-                              settings.setAlertThreshold(v.round()),
-                        ),
-                      ],
-                    ),
-                    SettingsSection(
-                      title: 'Reminders',
-                      children: [
-                        SettingsSwitchTile(
-                          title: 'Daily reminder',
-                          subtitle: 'A daily nudge to review your spends',
-                          value: settings.dailyReminder,
-                          onChanged: settings.setDailyReminder,
-                        ),
-                        SettingsActionTile(
-                          title: 'Reminder time',
-                          value: settings.reminderTime.format(context),
-                          enabled: settings.dailyReminder,
-                          onTap: () => _pickReminderTime(context, settings),
-                        ),
-                      ],
-                    ),
-                    SettingsSection(
                       title: 'Security',
                       children: [
                         SettingsSwitchTile(
@@ -721,9 +877,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                         ),
                       ],
                     ),
+
                     SettingsSection(
                       title: 'Data & Reset',
                       children: [
+                        SettingsActionTile(
+                          title: 'Import bank statement',
+                          subtitle: 'Upload PDF, CSV, or Excel to log past spends under their exact dates',
+                          onTap: () => Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => const StatementImportScreen(),
+                            ),
+                          ),
+                        ),
                         SettingsActionTile(
                           title: 'Reset settings to defaults',
                           subtitle: 'Restore all preferences to initial values',
@@ -865,9 +1032,7 @@ class _ExclusiveTrackingOptionTile extends StatelessWidget {
               decoration: BoxDecoration(
                 color: stateColor.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: stateColor.withValues(alpha: 0.45),
-                ),
+                border: Border.all(color: stateColor.withValues(alpha: 0.45)),
               ),
               child: Text(
                 selected ? 'Active' : 'Select',
@@ -990,9 +1155,7 @@ class _TrackingTrustSheet extends StatelessWidget {
               decoration: BoxDecoration(
                 color: AppColors.inputSurface,
                 borderRadius: BorderRadius.circular(18),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.06),
-                ),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.06)),
               ),
               child: Column(
                 children: [
@@ -1001,11 +1164,7 @@ class _TrackingTrustSheet extends StatelessWidget {
                     Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Icon(
-                          points[i].icon,
-                          size: 18,
-                          color: accentColor,
-                        ),
+                        Icon(points[i].icon, size: 18, color: accentColor),
                         const SizedBox(width: 12),
                         Expanded(
                           child: Text(

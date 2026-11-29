@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:dio/dio.dart';
 
 import '../config/app_config.dart';
@@ -64,7 +66,8 @@ class ApiClient {
 
   Future<bool>? _refreshing;
 
-  Future<bool> _refreshTokens() => _refreshing ??= _doRefresh().whenComplete(() => _refreshing = null);
+  Future<bool> _refreshTokens() =>
+      _refreshing ??= _doRefresh().whenComplete(() => _refreshing = null);
 
   Future<bool> _doRefresh() async {
     final refresh = await TokenStore.instance.refresh();
@@ -99,6 +102,32 @@ class ApiClient {
         path,
         data: data,
         options: Options(method: method, extra: {'noAuth': !auth}),
+      );
+      return res.data;
+    } on DioException catch (e) {
+      throw ApiException.fromDio(e);
+    }
+  }
+
+  /// Uploads a binary file using multipart/form-data.
+  Future<dynamic> uploadFile(
+    String path, {
+    required Uint8List bytes,
+    required String filename,
+    Map<String, dynamic>? fields,
+  }) async {
+    try {
+      final map = <String, dynamic>{
+        if (fields != null) ...fields,
+        'file': MultipartFile.fromBytes(bytes, filename: filename),
+      };
+      final formData = FormData.fromMap(map);
+      final res = await _dio.post<dynamic>(
+        path,
+        data: formData,
+        options: Options(
+          contentType: 'multipart/form-data',
+        ),
       );
       return res.data;
     } on DioException catch (e) {

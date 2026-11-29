@@ -17,7 +17,6 @@ import java.util.TimeZone
 class UpiNotificationListener : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        // Only run if the user explicitly chose Notification Access mode.
         if (getTrackingMode(applicationContext) != MODE_NOTIFICATION) return
 
         val notification = sbn?.notification ?: return
@@ -38,6 +37,7 @@ class UpiNotificationListener : NotificationListenerService() {
         ) ?: return
 
         if (enqueueIfNotDuplicate(applicationContext, parsed)) {
+            ExpenseNotificationHelper.onExpenseCaptured(applicationContext, parsed)
             notifyFlutterOnMainThread()
         }
     }

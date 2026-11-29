@@ -2,13 +2,20 @@ import calendar
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from sqlalchemy import ColumnElement, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..categorizer import VALID_CATEGORIES, classify_payee, save_merchant_rule
+from ..categorizer import (
+    VALID_CATEGORIES,
+    classify_payee,
+    normalize_payee,
+    normalize_vpa,
+    save_merchant_rule,
+)
 from ..db import get_session
 from ..deps import current_user
 from ..errors import ApiError
@@ -18,11 +25,16 @@ from ..schemas import (
     CategorySummaryOut,
     RankedSpendOut,
     SourceBreakdownOut,
+    StatementConfirmIn,
+    StatementConfirmOut,
+    StatementPreviewOut,
+    StatementRowPreviewOut,
     SummaryOut,
     TransactionIn,
     TransactionOut,
     TransactionUpdateIn,
 )
+from ..statement_parser import parse_bank_statement
 from ..timeutil import as_utc, utcnow
 
 router = APIRouter(prefix="/v1/transactions", tags=["transactions"])
@@ -139,6 +151,205 @@ def _rank_items(
             )
         )
     return out
+
+
+# ---------------------------------------------------------------------------
+# Bank Statement Import (Preview + Confirm)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/import/preview", response_model=StatementPreviewOut)
+async def preview_bank_statement(
+    file: UploadFile = File(...),
+    password: str | None = Form(default=None),
+    tz_offset_minutes: int = Form(default=330),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise ApiError(422, "EMPTY_FILE", "The uploaded statement file is empty.")
+    if len(raw_bytes) > 15 * 1024 * 1024:
+        raise ApiError(413, "FILE_TOO_LARGE", "Statement file must be under 15 MB.")
+
+    filename = file.filename or "statement.pdf"
+    detected_fmt, parsed_rows = parse_bank_statement(
+        filename, raw_bytes, password=password
+    )
+    if not parsed_rows:
+        raise ApiError(
+            422,
+            "NO_DEBITS_FOUND",
+            "No debit transactions were found in this file. Make sure it is a bank account statement.",
+        )
+
+    existing = (
+        await session.scalars(
+            select(Transaction).where(Transaction.user_id == user.id)
+        )
+    ).all()
+
+    offset_mins = max(-720, min(840, tz_offset_minutes))
+    tz = timezone(timedelta(minutes=offset_mins))
+
+    existing_utrs = {t.utr_ref for t in existing if t.utr_ref}
+    existing_fingerprints = {
+        (
+            as_utc(t.occurred_at).astimezone(tz).date(),
+            Decimal(str(t.amount)).quantize(Decimal("0.01")),
+            t.normalized_payee,
+        )
+        for t in existing
+    }
+
+    preview_rows: list[StatementRowPreviewOut] = []
+    new_count = 0
+    dup_count = 0
+    total_new_amount = Decimal("0.00")
+
+    for idx, row in enumerate(parsed_rows):
+        cat, norm_payee, norm_vpa = await classify_payee(
+            session, user.id, row.merchant, row.payee_vpa
+        )
+        fp = (row.occurred_date, row.amount, norm_payee)
+        is_dup = bool(
+            (row.utr_ref and row.utr_ref in existing_utrs)
+            or (fp in existing_fingerprints)
+        )
+
+        if is_dup:
+            dup_count += 1
+        else:
+            new_count += 1
+            total_new_amount += row.amount
+            if row.utr_ref:
+                existing_utrs.add(row.utr_ref)
+            existing_fingerprints.add(fp)
+
+        preview_rows.append(
+            StatementRowPreviewOut(
+                row_index=idx,
+                occurred_date=row.occurred_date.isoformat(),
+                amount=float(row.amount),
+                merchant=row.merchant,
+                payee_vpa=norm_vpa,
+                utr_ref=row.utr_ref,
+                suggested_category=cat,
+                is_duplicate=is_dup,
+                raw_narration=row.raw_narration,
+            )
+        )
+
+    return StatementPreviewOut(
+        file_name=filename,
+        detected_format=detected_fmt,
+        total_rows_parsed=len(preview_rows),
+        new_count=new_count,
+        duplicate_count=dup_count,
+        total_new_amount=float(total_new_amount),
+        rows=preview_rows,
+    )
+
+
+@router.post("/import/confirm", response_model=StatementConfirmOut, status_code=201)
+async def confirm_bank_statement_import(
+    body: StatementConfirmIn,
+    tz_offset_minutes: int = Query(default=330, ge=-720, le=840),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    if not body.rows:
+        return StatementConfirmOut(
+            imported_count=0,
+            skipped_duplicates=0,
+            total_imported_amount=0.0,
+        )
+
+    existing = (
+        await session.scalars(
+            select(Transaction).where(Transaction.user_id == user.id)
+        )
+    ).all()
+
+    offset_mins = max(-720, min(840, tz_offset_minutes))
+    tz = timezone(timedelta(minutes=offset_mins))
+
+    existing_utrs = {t.utr_ref for t in existing if t.utr_ref}
+    existing_fingerprints = {
+        (
+            as_utc(t.occurred_at).astimezone(tz).date(),
+            Decimal(str(t.amount)).quantize(Decimal("0.01")),
+            t.normalized_payee,
+        )
+        for t in existing
+    }
+
+    imported_count = 0
+    skipped_duplicates = 0
+    total_imported = Decimal("0.00")
+
+    for row in body.rows:
+        try:
+            tx_date = date.fromisoformat(row.occurred_date)
+        except ValueError:
+            continue
+
+        amt = row.amount.quantize(Decimal("0.01"))
+        norm_payee = normalize_payee(row.merchant)
+        norm_vpa = normalize_vpa(row.payee_vpa)
+        clean_utr = row.utr_ref.strip() if row.utr_ref and row.utr_ref.strip() else None
+
+        fp = (tx_date, amt, norm_payee)
+        if (clean_utr and clean_utr in existing_utrs) or (fp in existing_fingerprints):
+            skipped_duplicates += 1
+            continue
+
+        category = (
+            row.category if row.category in VALID_CATEGORIES else "Other"
+        )
+
+        local_dt = datetime(
+            tx_date.year, tx_date.month, tx_date.day, 12, 0, 0, tzinfo=tz
+        )
+        occurred_utc = local_dt.astimezone(timezone.utc)
+
+        tx = Transaction(
+            user_id=user.id,
+            amount=amt,
+            merchant=row.merchant.strip(),
+            normalized_payee=norm_payee,
+            payee_vpa=norm_vpa,
+            category=category,
+            source="statement",
+            utr_ref=clean_utr,
+            raw_note=row.raw_narration,
+            occurred_at=occurred_utc,
+        )
+        session.add(tx)
+
+        if row.remember_category and category != "Other":
+            await save_merchant_rule(
+                session, user.id, norm_payee, norm_vpa, category
+            )
+
+        if clean_utr:
+            existing_utrs.add(clean_utr)
+        existing_fingerprints.add(fp)
+        imported_count += 1
+        total_imported += amt
+
+    await session.commit()
+
+    return StatementConfirmOut(
+        imported_count=imported_count,
+        skipped_duplicates=skipped_duplicates,
+        total_imported_amount=float(total_imported),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Summary & Analytics Endpoints
+# ---------------------------------------------------------------------------
 
 
 @router.get("/summary", response_model=SummaryOut)
@@ -349,6 +560,11 @@ async def get_category_summary(
         merchant_series=rounded_series,
         transactions=[_to_tx_out(r) for r in cat_rows],
     )
+
+
+# ---------------------------------------------------------------------------
+# Standard Transaction CRUD
+# ---------------------------------------------------------------------------
 
 
 @router.get("", response_model=list[TransactionOut])
