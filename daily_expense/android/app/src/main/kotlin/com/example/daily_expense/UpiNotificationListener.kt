@@ -37,7 +37,9 @@ class UpiNotificationListener : NotificationListenerService() {
         ) ?: return
 
         if (enqueueIfNotDuplicate(applicationContext, parsed)) {
-            ExpenseNotificationHelper.onExpenseCaptured(applicationContext, parsed)
+            if (parsed.txType == "expense") {
+                ExpenseNotificationHelper.onExpenseCaptured(applicationContext, parsed)
+            }
             notifyFlutterOnMainThread()
         }
     }
@@ -51,7 +53,7 @@ class UpiNotificationListener : NotificationListenerService() {
         private const val KEY_TRACKING_MODE = "tracking_mode"
         private const val KEY_QUEUE = "pending_queue"
         private const val KEY_RECENT_DEDUP = "recent_dedup"
-        private const val DEDUP_WINDOW_MS = 120_000L
+        private const val DEDUP_WINDOW_MS = 21_600_000L // 6 hours for cross-channel (SMS + Notification)
 
         private val lock = Any()
 
@@ -83,7 +85,7 @@ class UpiNotificationListener : NotificationListenerService() {
             }
         }
 
-        private fun toIsoUtc(millis: Long): String {
+        fun toIsoUtc(millis: Long): String {
             val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
             fmt.timeZone = TimeZone.getTimeZone("UTC")
             return fmt.format(Date(millis))
@@ -98,7 +100,6 @@ class UpiNotificationListener : NotificationListenerService() {
                 val recentArr = try { JSONArray(recentRaw) } catch (_: Exception) { JSONArray() }
                 val prunedRecent = JSONArray()
 
-                val normMerchant = payment.merchant.lowercase(Locale.ROOT).trim()
                 val amountCents = Math.round(payment.amount * 100)
 
                 for (i in 0 until recentArr.length()) {
@@ -112,8 +113,9 @@ class UpiNotificationListener : NotificationListenerService() {
                         return false
                     }
                     val prevCents = item.optLong("cents", -1L)
-                    val prevMerchant = item.optString("merchant", "")
-                    if (prevCents == amountCents && prevMerchant == normMerchant) {
+                    val prevType = item.optString("tx_type", "expense")
+                    // Same rupee amount + same flow (income or expense) within 6h = duplicate alert
+                    if (prevCents == amountCents && prevType == payment.txType) {
                         return false
                     }
                 }
@@ -123,7 +125,7 @@ class UpiNotificationListener : NotificationListenerService() {
                         put("ts", now)
                         put("utr", payment.utrRef ?: "")
                         put("cents", amountCents)
-                        put("merchant", normMerchant)
+                        put("tx_type", payment.txType)
                     }
                 )
 
@@ -136,6 +138,7 @@ class UpiNotificationListener : NotificationListenerService() {
                         put("merchant", payment.merchant)
                         put("payee_vpa", payment.payeeVpa ?: JSONObject.NULL)
                         put("utr_ref", payment.utrRef ?: JSONObject.NULL)
+                        put("tx_type", payment.txType)
                         put("source", payment.source)
                         put("raw_note", "[${payment.sourceApp}] ${payment.rawNote}")
                         put("occurred_at", toIsoUtc(payment.occurredAtMillis))
@@ -166,6 +169,7 @@ class UpiNotificationListener : NotificationListenerService() {
                     item["merchant"] = obj.optString("merchant")
                     item["payee_vpa"] = if (obj.isNull("payee_vpa")) null else obj.optString("payee_vpa")
                     item["utr_ref"] = if (obj.isNull("utr_ref")) null else obj.optString("utr_ref")
+                    item["tx_type"] = obj.optString("tx_type", "expense")
                     item["source"] = obj.optString("source", "upi_notification")
                     item["raw_note"] = if (obj.isNull("raw_note")) null else obj.optString("raw_note")
                     item["occurred_at"] = obj.optString("occurred_at")

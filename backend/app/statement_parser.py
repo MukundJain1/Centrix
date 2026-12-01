@@ -20,29 +20,35 @@ class ParsedStatementRow:
     merchant: str
     payee_vpa: str | None
     utr_ref: str | None
+    tx_type: str  # 'expense' | 'income' | 'moved'
     raw_narration: str
 
 
 _DATE_FORMATS = (
     "%d/%m/%Y",
     "%d-%m-%Y",
+    "%d.%m.%Y",
     "%d/%m/%y",
     "%d-%m-%y",
+    "%d.%m.%y",
     "%d %b %Y",
     "%d-%b-%Y",
+    "%d %b, %Y",
     "%d %b %y",
     "%d-%b-%y",
     "%d %B %Y",
+    "%d %B, %Y",
     "%Y-%m-%d",
     "%Y/%m/%d",
 )
 
 _LEADING_DATE_RE = re.compile(
-    r"^\s*(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}[\s-][A-Za-z]{3,9}[\s-]\d{2,4}|\d{4}[/-]\d{1,2}[/-]\d{1,2})\b"
+    r"^\s*(?:\d{1,4}[\s|.-]+)?(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{1,2}[\s-][A-Za-z]{3,9},?[\s-]\d{2,4}|\d{4}[./-]\d{1,2}[./-]\d{1,2})\b"
 )
 
 _AMOUNT_TOKEN_RE = re.compile(
-    r"(?<!\d)(\d{1,3}(?:,\d{2,3})*\.\d{2})(?!\d)"
+    r"(?<!\d)((?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{1,2})(?:\s*\(?(dr|cr)\)?)?(?!\d)",
+    re.IGNORECASE,
 )
 
 _UTR_RE = re.compile(r"\b(\d{12})\b")
@@ -66,24 +72,15 @@ _CREDIT_MARKERS = (
     "dividend",
 )
 
-_DEBIT_MARKERS = (
-    "upi/dr",
-    "upi-dr",
-    "upi/",
-    "upi-",
-    "pos ",
-    "pos/",
-    "ecom",
-    "atm",
-    "wdl",
-    "withdrawal",
-    "neft dr",
-    "imps dr",
-    "debited",
-    "purchase",
-    "ach dr",
-    "nach",
-    "autopay",
+_ATM_OR_SELF_MARKERS = (
+    "atm ",
+    "atm-",
+    "atm/",
+    "atm wdl",
+    "cash withdrawal",
+    "self transfer",
+    "own account",
+    "own a/c",
 )
 
 _NOISE_TOKENS = {
@@ -148,7 +145,7 @@ def parse_date_value(raw: object) -> date | None:
         return None
     date_part = text.split()[0] if len(text.split()[0]) >= 6 else text
     for candidate in (date_part, text):
-        cleaned = re.sub(r"\s+", " ", candidate.strip())
+        cleaned = re.sub(r"\s+", " ", candidate.strip()).title()
         for fmt in _DATE_FORMATS:
             try:
                 parsed = datetime.strptime(cleaned, fmt).date()
@@ -172,7 +169,7 @@ def parse_decimal_amount(raw: object) -> Decimal | None:
     text = str(raw).strip()
     if not text or text in {"-", "--", "0", "0.0", "0.00", "nil", "null"}:
         return None
-    cleaned = re.sub(r"(?i)(?:₹|rs\.?|inr|\bdr\b|\bcr\b|\s|,)", "", text)
+    cleaned = re.sub(r"(?i)(?:₹|rs\.?|inr|\bdr\b|\bcr\b|\(|\)|\s|,)", "", text)
     if not cleaned:
         return None
     try:
@@ -185,7 +182,6 @@ def parse_decimal_amount(raw: object) -> Decimal | None:
 
 
 def extract_narration_details(narration: str) -> tuple[str, str | None, str | None]:
-    """Extracts (clean_merchant, payee_vpa, utr_ref) from Indian bank text."""
     raw = re.sub(r"\s+", " ", narration).strip()
     vpa_match = _VPA_RE.search(raw)
     vpa = vpa_match.group(1).lower() if vpa_match else None
@@ -195,7 +191,7 @@ def extract_narration_details(narration: str) -> tuple[str, str | None, str | No
 
     lower = raw.lower()
     if lower.startswith("atm ") or "atm wdl" in lower or "cash withdrawal" in lower:
-        return "ATM Withdrawal", vpa, utr
+        return "ATM Cash Withdrawal", vpa, utr
 
     parts = re.split(r"[/|-]+", raw)
     candidates: list[str] = []
@@ -250,7 +246,7 @@ def extract_narration_details(narration: str) -> tuple[str, str | None, str | No
     if best.isupper():
         best = best.title()
 
-    return (best[:80] or "Bank Debit"), vpa, utr
+    return (best[:80] or "Bank Entry"), vpa, utr
 
 
 def _parse_tabular_rows(rows: Sequence[Sequence[object]]) -> list[ParsedStatementRow]:
@@ -261,6 +257,7 @@ def _parse_tabular_rows(rows: Sequence[Sequence[object]]) -> list[ParsedStatemen
     col_date = -1
     col_desc = -1
     col_debit = -1
+    col_credit = -1
     col_amount = -1
     col_type = -1
 
@@ -293,6 +290,14 @@ def _parse_tabular_rows(rows: Sequence[Sequence[object]]) -> list[ParsedStatemen
             ),
             -1,
         )
+        cr_i = next(
+            (
+                i
+                for i, c in enumerate(cells)
+                if any(k in c for k in ("credit", "deposit", "cr amt", "paid in")) or c == "cr"
+            ),
+            -1,
+        )
         amt_i = next(
             (
                 i
@@ -310,11 +315,12 @@ def _parse_tabular_rows(rows: Sequence[Sequence[object]]) -> list[ParsedStatemen
             -1,
         )
 
-        if d_i >= 0 and (desc_i >= 0 or dr_i >= 0 or amt_i >= 0):
+        if d_i >= 0 and (desc_i >= 0 or dr_i >= 0 or cr_i >= 0 or amt_i >= 0):
             header_idx = idx
             col_date = d_i
             col_desc = desc_i
             col_debit = dr_i
+            col_credit = cr_i
             col_amount = amt_i
             col_type = type_i
             break
@@ -354,13 +360,19 @@ def _parse_tabular_rows(rows: Sequence[Sequence[object]]) -> list[ParsedStatemen
             continue
 
         lower_narr = narration.lower()
-        if any(m in lower_narr for m in _CREDIT_MARKERS):
-            continue
+        tx_amount: Decimal | None = None
+        tx_type = "expense"
 
-        debit_amt: Decimal | None = None
-        if 0 <= col_debit < len(row):
-            debit_amt = parse_decimal_amount(row[col_debit])
-            if debit_amt is None:
+        if 0 <= col_debit < len(row) or 0 <= col_credit < len(row):
+            dr_val = parse_decimal_amount(row[col_debit]) if 0 <= col_debit < len(row) else None
+            cr_val = parse_decimal_amount(row[col_credit]) if 0 <= col_credit < len(row) else None
+            if dr_val is not None and dr_val > 0:
+                tx_amount = dr_val
+                tx_type = "expense"
+            elif cr_val is not None and cr_val > 0:
+                tx_amount = cr_val
+                tx_type = "income"
+            else:
                 continue
         elif 0 <= col_amount < len(row):
             raw_amt_cell = row[col_amount]
@@ -372,21 +384,30 @@ def _parse_tabular_rows(rows: Sequence[Sequence[object]]) -> list[ParsedStatemen
                 type_flag = str(row[col_type]).strip().lower()
             raw_amt_str = str(raw_amt_cell or "").strip().lower()
 
-            if "cr" in type_flag or raw_amt_str.endswith("cr") or raw_amt_str.startswith("+"):
-                continue
-            debit_amt = amt_val
+            is_credit = (
+                "cr" in type_flag
+                or raw_amt_str.endswith("cr")
+                or raw_amt_str.startswith("+")
+                or any(m in lower_narr for m in _CREDIT_MARKERS)
+            )
+            tx_amount = amt_val
+            tx_type = "income" if is_credit else "expense"
 
-        if debit_amt is None or debit_amt <= 0:
+        if tx_amount is None or tx_amount <= 0:
             continue
+
+        if tx_type == "expense" and any(m in lower_narr for m in _ATM_OR_SELF_MARKERS):
+            tx_type = "moved"
 
         merchant, vpa, utr = extract_narration_details(narration)
         parsed.append(
             ParsedStatementRow(
                 occurred_date=tx_date,
-                amount=debit_amt,
+                amount=tx_amount,
                 merchant=merchant,
                 payee_vpa=vpa,
                 utr_ref=utr,
+                tx_type=tx_type,
                 raw_narration=narration[:300],
             )
         )
@@ -425,7 +446,6 @@ def parse_xlsx_bytes(data: bytes) -> list[ParsedStatementRow]:
 
 
 def _try_decrypt_pdf(reader: PdfReader, password: str | None) -> bool:
-    """Attempts empty user password first (owner-locked PDFs), then user-supplied variants."""
     candidates: list[str] = [""]
     if password is not None:
         raw = password
@@ -450,6 +470,118 @@ def _try_decrypt_pdf(reader: PdfReader, password: str | None) -> bool:
     return False
 
 
+def _extract_rows_from_pages(
+    reader: PdfReader,
+    use_layout_mode: bool = False,
+) -> tuple[list[ParsedStatementRow], int]:
+    logical_lines: list[str] = []
+    total_extracted_chars = 0
+
+    for page in reader.pages:
+        if use_layout_mode:
+            try:
+                page_text = page.extract_text(extraction_mode="layout") or ""
+            except Exception:
+                page_text = page.extract_text() or ""
+        else:
+            page_text = page.extract_text() or ""
+
+        total_extracted_chars += len(page_text.strip())
+        for raw_line in page_text.splitlines():
+            line = re.sub(r"\s+", " ", raw_line).strip()
+            if not line:
+                continue
+            if _LEADING_DATE_RE.match(line):
+                logical_lines.append(line)
+            elif logical_lines:
+                lower_line = line.lower()
+                if any(
+                    skip in lower_line
+                    for skip in (
+                        "statement of account",
+                        "page ",
+                        "opening balance",
+                        "closing balance",
+                        "generated on",
+                        "registered office",
+                        "total debit",
+                        "total credit",
+                    )
+                ):
+                    continue
+                logical_lines[-1] = f"{logical_lines[-1]} {line}"
+
+    parsed: list[ParsedStatementRow] = []
+    prev_balance: Decimal | None = None
+
+    for line in logical_lines:
+        m_date = _LEADING_DATE_RE.match(line)
+        if not m_date:
+            continue
+        tx_date = parse_date_value(m_date.group(1))
+        if tx_date is None:
+            continue
+
+        rest = line[m_date.end() :].strip()
+        m_val_date = _LEADING_DATE_RE.match(rest)
+        if m_val_date and parse_date_value(m_val_date.group(1)) is not None:
+            rest = rest[m_val_date.end() :].strip()
+
+        amounts = list(_AMOUNT_TOKEN_RE.finditer(rest))
+        if not amounts:
+            continue
+
+        narration = rest[: amounts[0].start()].strip()
+        if len(narration) < 2:
+            continue
+
+        lower_rest = rest.lower()
+        num_vals: list[tuple[Decimal, str]] = []
+        for am in amounts:
+            dec = parse_decimal_amount(am.group(1))
+            tag = (am.group(2) or "").strip().lower()
+            if dec is not None:
+                num_vals.append((dec, tag))
+        if not num_vals:
+            continue
+
+        first_amt, first_tag = num_vals[0]
+        cur_balance: Decimal | None = num_vals[-1][0] if len(num_vals) >= 2 else None
+
+        is_credit = first_tag == "cr" or any(m in lower_rest for m in _CREDIT_MARKERS)
+
+        # Use running balance comparison when available to catch unmarked deposits/credits
+        if not is_credit and prev_balance is not None and cur_balance is not None:
+            if cur_balance == (prev_balance + first_amt).quantize(Decimal("0.01")):
+                is_credit = True
+
+        if cur_balance is not None:
+            prev_balance = cur_balance
+
+        tx_type = "income" if is_credit else "expense"
+        if tx_type == "expense" and any(m in lower_rest for m in _ATM_OR_SELF_MARKERS):
+            tx_type = "moved"
+
+        tx_amount = first_amt
+        if tx_amount <= 0 or tx_amount > Decimal("10000000"):
+            continue
+
+        merchant, vpa, utr = extract_narration_details(narration)
+        parsed.append(
+            ParsedStatementRow(
+                occurred_date=tx_date,
+                amount=tx_amount,
+                merchant=merchant,
+                payee_vpa=vpa,
+                utr_ref=utr,
+                tx_type=tx_type,
+                raw_narration=narration[:300],
+            )
+        )
+
+    return parsed, total_extracted_chars
+
+
 def parse_pdf_bytes(data: bytes, password: str | None = None) -> list[ParsedStatementRow]:
     try:
         reader = PdfReader(io.BytesIO(data))
@@ -471,34 +603,12 @@ def parse_pdf_bytes(data: bytes, password: str | None = None) -> list[ParsedStat
                 "Incorrect PDF password. Try the exact password format from your bank email.",
             )
 
-    logical_lines: list[str] = []
-    total_extracted_chars = 0
-
     try:
-        for page in reader.pages:
-            page_text = page.extract_text() or ""
-            total_extracted_chars += len(page_text.strip())
-            for raw_line in page_text.splitlines():
-                line = re.sub(r"\s+", " ", raw_line).strip()
-                if not line:
-                    continue
-                if _LEADING_DATE_RE.match(line):
-                    logical_lines.append(line)
-                elif logical_lines:
-                    lower_line = line.lower()
-                    if any(
-                        skip in lower_line
-                        for skip in (
-                            "statement of account",
-                            "page ",
-                            "opening balance",
-                            "closing balance",
-                            "generated on",
-                            "registered office",
-                        )
-                    ):
-                        continue
-                    logical_lines[-1] = f"{logical_lines[-1]} {line}"
+        parsed, total_extracted_chars = _extract_rows_from_pages(
+            reader, use_layout_mode=False
+        )
+        if not parsed and total_extracted_chars >= 30:
+            parsed, _ = _extract_rows_from_pages(reader, use_layout_mode=True)
     except DependencyError as exc:
         raise ApiError(
             500,
@@ -511,62 +621,6 @@ def parse_pdf_bytes(data: bytes, password: str | None = None) -> list[ParsedStat
             422,
             "SCANNED_PDF_UNSUPPORTED",
             "This PDF has no selectable text (it looks like a scanned image). Download the digital PDF or CSV/Excel statement from netbanking.",
-        )
-
-    parsed: list[ParsedStatementRow] = []
-    for line in logical_lines:
-        m_date = _LEADING_DATE_RE.match(line)
-        if not m_date:
-            continue
-        tx_date = parse_date_value(m_date.group(1))
-        if tx_date is None:
-            continue
-
-        rest = line[m_date.end() :].strip()
-        m_val_date = _LEADING_DATE_RE.match(rest)
-        if m_val_date:
-            rest = rest[m_val_date.end() :].strip()
-
-        amounts = list(_AMOUNT_TOKEN_RE.finditer(rest))
-        if not amounts:
-            continue
-
-        narration = rest[: amounts[0].start()].strip()
-        if len(narration) < 2:
-            continue
-
-        lower_rest = rest.lower()
-        if any(marker in lower_rest for marker in _CREDIT_MARKERS):
-            continue
-
-        num_vals: list[Decimal] = []
-        for am in amounts:
-            dec = parse_decimal_amount(am.group(1))
-            if dec is not None:
-                num_vals.append(dec)
-        if not num_vals:
-            continue
-
-        if len(num_vals) >= 2:
-            tx_amount = num_vals[0]
-            if len(num_vals) >= 3 and not any(d in lower_rest for d in _DEBIT_MARKERS):
-                continue
-        else:
-            tx_amount = num_vals[0]
-
-        if tx_amount <= 0 or tx_amount > Decimal("10000000"):
-            continue
-
-        merchant, vpa, utr = extract_narration_details(narration)
-        parsed.append(
-            ParsedStatementRow(
-                occurred_date=tx_date,
-                amount=tx_amount,
-                merchant=merchant,
-                payee_vpa=vpa,
-                utr_ref=utr,
-                raw_narration=narration[:300],
-            )
         )
 
     return parsed

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 # ------------------------------------------------------------------- auth
 
+
 class PhoneIn(BaseModel):
     dial_code: str = Field(pattern=r"^\+?\d{1,4}$", examples=["+91"])
     phone: str = Field(min_length=4, max_length=20, examples=["9876543210"])
@@ -43,6 +44,7 @@ class RegistrationTokenOut(BaseModel):
 
 
 # --------------------------------------------------------------------- me
+
 
 class OnboardingOut(BaseModel):
     baseline_done: bool
@@ -118,9 +120,12 @@ class AuthOut(BaseModel):
 
 # --------------------------------------------------------------- baseline
 
+
 class ItemIO(BaseModel):
     name: str = Field(default="", max_length=60)
-    amount: Decimal = Field(default=Decimal("0"), ge=0, le=Decimal("9999999999"), decimal_places=2)
+    amount: Decimal = Field(
+        default=Decimal("0"), ge=0, le=Decimal("9999999999"), decimal_places=2
+    )
 
 
 class CategoryIO(BaseModel):
@@ -157,14 +162,28 @@ class BaselineOut(BaseModel):
 class CycleIn(BaseModel):
     payday: int = Field(ge=1, le=31)
     current_balance: Decimal = Field(gt=0, le=Decimal("9999999999"), decimal_places=2)
-    # The phone's local date. Defaults to the server's UTC date.
     client_date: date | None = None
+
+
+# ----------------------------------------------------------- transactions
+
+
+class CategoryAlertTriggeredOut(BaseModel):
+    category: str
+    monthly_limit: float
+    spent_this_month: float
+    used_pct: int
+    is_exceeded: bool
+
 
 class TransactionIn(BaseModel):
     amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
     merchant: str = Field(min_length=1, max_length=120)
     payee_vpa: str | None = Field(default=None, max_length=120)
     category: str | None = Field(default=None, max_length=32)
+    tx_type: Literal["expense", "income", "moved"] = "expense"
+    payment_mode: Literal["upi", "cash", "card", "bank"] | None = None
+    note: str | None = Field(default=None, max_length=240)
     source: str = Field(default="manual", max_length=24)
     utr_ref: str | None = Field(default=None, max_length=64)
     raw_note: str | None = None
@@ -172,7 +191,10 @@ class TransactionIn(BaseModel):
 
 
 class TransactionUpdateIn(BaseModel):
-    category: str = Field(min_length=1, max_length=32)
+    category: str | None = Field(default=None, min_length=1, max_length=32)
+    tx_type: Literal["expense", "income", "moved"] | None = None
+    payment_mode: Literal["upi", "cash", "card", "bank"] | None = None
+    note: str | None = Field(default=None, max_length=240)
     remember_rule: bool = True
     apply_to_past_other: bool = True
 
@@ -183,9 +205,31 @@ class TransactionOut(BaseModel):
     merchant: str
     payee_vpa: str | None
     category: str
+    tx_type: str = "expense"
+    payment_mode: str = "upi"
+    note: str | None = None
     source: str
     utr_ref: str | None
     occurred_at: datetime
+    budget_alert: CategoryAlertTriggeredOut | None = None
+
+
+# --------------------------------------------------------------- passbook
+
+
+class PassbookOut(BaseModel):
+    window_label: str
+    flow: str
+    spending_total: float
+    income_total: float
+    moved_total: float
+    net_flow: float
+    total_count: int
+    transactions: list[TransactionOut]
+
+
+# ---------------------------------------------------------------- summary
+
 
 class BucketPointOut(BaseModel):
     label: str
@@ -207,7 +251,6 @@ class SourceBreakdownOut(BaseModel):
     amount: float
     count: int
     share_pct: int
-
 
 
 class SummaryOut(BaseModel):
@@ -253,7 +296,9 @@ class CategorySummaryOut(BaseModel):
     merchant_series: dict[str, list[float]]
     transactions: list[TransactionOut]
 
-# Append these Pydantic models to backend/app/schemas.py
+
+# ------------------------------------------------------- statement import
+
 
 class StatementRowPreviewOut(BaseModel):
     row_index: int
@@ -265,7 +310,7 @@ class StatementRowPreviewOut(BaseModel):
     suggested_category: str
     is_duplicate: bool
     raw_narration: str
-
+    tx_type: str = "expense"
 
 class StatementPreviewOut(BaseModel):
     file_name: str
@@ -286,7 +331,7 @@ class StatementConfirmRowIn(BaseModel):
     category: str = Field(min_length=1, max_length=32)
     raw_narration: str | None = None
     remember_category: bool = False
-
+    tx_type: Literal["expense", "income", "moved"] = "expense"
 
 class StatementConfirmIn(BaseModel):
     rows: list[StatementConfirmRowIn]
@@ -297,13 +342,19 @@ class StatementConfirmOut(BaseModel):
     skipped_duplicates: int
     total_imported_amount: float
 
+
+# ------------------------------------------------------------- categories
+
+
 class CategoryItemOut(BaseModel):
     id: str | None
+    builtin_key: str | None = None
     name: str
     icon_key: str
     color_hex: str
     counts_as_expense: bool
     is_custom: bool
+    is_edited: bool = False
 
 
 class CustomCategoryIn(BaseModel):
@@ -319,7 +370,6 @@ class CustomCategoryUpdateIn(BaseModel):
     icon_key: str | None = Field(default=None, max_length=32)
     color_hex: str | None = Field(default=None, max_length=12)
 
-# Append these two Pydantic models to backend/app/schemas.py
 
 class MerchantRecategorizeIn(BaseModel):
     merchant: str = Field(min_length=1, max_length=120)
@@ -330,3 +380,121 @@ class MerchantRecategorizeIn(BaseModel):
 
 class MerchantRecategorizeOut(BaseModel):
     updated_count: int
+
+
+# -------------------------------------------------------- category budgets
+
+
+class CategoryBudgetIn(BaseModel):
+    category: str = Field(min_length=1, max_length=32)
+    monthly_limit: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    alert_pct: int = Field(default=80, ge=50, le=100)
+
+
+class CategoryBudgetOut(BaseModel):
+    id: str
+    category: str
+    monthly_limit: float
+    alert_pct: int
+    spent_this_month: float
+    remaining: float
+    used_pct: int
+    status: Literal["ok", "warning", "exceeded"]
+
+
+class UnbudgetedCategorySpendOut(BaseModel):
+    category: str
+    spent_this_month: float
+    tx_count: int
+
+
+class LimitsOverviewOut(BaseModel):
+    month_label: str
+    daily_limit: float | None
+    monthly_surplus: float | None
+    total_budgeted: float
+    total_spent_in_budgeted: float
+    budgets: list[CategoryBudgetOut]
+    unbudgeted_with_spend: list[UnbudgetedCategorySpendOut]
+
+
+# ---------------------------------------------------------- savings vault
+
+
+class SavingsGoalIn(BaseModel):
+    title: str = Field(min_length=1, max_length=60)
+    goal_type: Literal["house", "car", "emergency", "vacation", "gadget", "custom"] = "custom"
+    icon_key: str = Field(default="savings", max_length=32)
+    color_hex: str = Field(default="#22D0B4", max_length=12)
+    target_amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    target_date: date | None = None
+    pin_locked: bool = False
+    is_primary: bool = False
+
+
+class SavingsGoalUpdateIn(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=60)
+    icon_key: str | None = Field(default=None, max_length=32)
+    color_hex: str | None = Field(default=None, max_length=12)
+    target_amount: Decimal | None = Field(default=None, gt=0, max_digits=14, decimal_places=2)
+    target_date: date | None = None
+    pin_locked: bool | None = None
+    is_primary: bool | None = None
+
+
+class SavingsGoalOut(BaseModel):
+    id: str
+    title: str
+    goal_type: str
+    icon_key: str
+    color_hex: str
+    target_amount: float
+    saved_amount: float
+    remaining_amount: float
+    progress_pct: int
+    milestone_reached: int  # 0, 25, 50, 75, or 100
+    target_date: date | None
+    days_left: int | None
+    required_daily_pace: float | None
+    required_monthly_pace: float | None
+    pin_locked: bool
+    is_primary: bool
+
+
+class VaultEntryIn(BaseModel):
+    entry_type: Literal["deposit", "withdraw", "surplus_lock", "craving_boost", "roundup"] = "deposit"
+    amount: Decimal = Field(gt=0, max_digits=14, decimal_places=2)
+    note: str | None = Field(default=None, max_length=120)
+    occurred_date: date | None = None
+
+
+class VaultEntryOut(BaseModel):
+    id: str
+    goal_id: str
+    goal_title: str
+    entry_type: str
+    amount: float
+    note: str | None
+    occurred_date: date
+    created_at: datetime
+
+
+class VaultEntryActionOut(BaseModel):
+    entry: VaultEntryOut
+    goal: SavingsGoalOut
+    new_milestone_unlocked: int | None = None
+
+
+class VaultDashboardOut(BaseModel):
+    total_vault_saved: float
+    saved_this_month: float
+    today_daily_limit: float | None
+    today_spent: float
+    today_available_surplus: float
+    today_already_locked: float
+    goals: list[SavingsGoalOut]
+    recent_entries: list[VaultEntryOut]
+
+class BatchImportOut(BaseModel):
+    imported_count: int
+    skipped_duplicates: int

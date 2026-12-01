@@ -151,6 +151,70 @@ class CustomCategory(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class CategoryBudget(Base):
+    __tablename__ = "category_budgets"
+    __table_args__ = (
+        UniqueConstraint("user_id", "category", name="uq_category_budgets_user_cat"),
+        CheckConstraint("monthly_limit > 0", name="cat_budget_positive"),
+        CheckConstraint("alert_pct between 50 and 100", name="cat_budget_alert_pct"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    category: Mapped[str] = mapped_column(String(32))
+    monthly_limit: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    alert_pct: Mapped[int] = mapped_column(SmallInteger, default=80)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class SavingsGoal(Base):
+    __tablename__ = "savings_goals"
+    __table_args__ = (
+        CheckConstraint("target_amount > 0", name="goal_target_positive"),
+        CheckConstraint("saved_amount >= 0", name="goal_saved_non_negative"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(60))
+    goal_type: Mapped[str] = mapped_column(String(24), default="custom")
+    icon_key: Mapped[str] = mapped_column(String(32), default="savings")
+    color_hex: Mapped[str] = mapped_column(String(12), default="#22D0B4")
+    target_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    saved_amount: Mapped[Decimal] = mapped_column(Numeric(14, 2), default=Decimal("0"))
+    target_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    pin_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_primary: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class VaultEntry(Base):
+    __tablename__ = "vault_entries"
+    __table_args__ = (
+        CheckConstraint("amount > 0", name="vault_entry_amount_positive"),
+        Index("ix_vault_entries_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("users.id", ondelete="CASCADE")
+    )
+    goal_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid, ForeignKey("savings_goals.id", ondelete="CASCADE"), index=True
+    )
+    entry_type: Mapped[str] = mapped_column(String(24), default="deposit")
+    amount: Mapped[Decimal] = mapped_column(Numeric(14, 2))
+    note: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    occurred_date: Mapped[date] = mapped_column(Date, default=date.today)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (
@@ -167,6 +231,9 @@ class Transaction(Base):
     normalized_payee: Mapped[str] = mapped_column(String(120))
     payee_vpa: Mapped[str | None] = mapped_column(String(120))
     category: Mapped[str] = mapped_column(String(32), default="Other")
+    tx_type: Mapped[str] = mapped_column(String(16), default="expense")
+    payment_mode: Mapped[str] = mapped_column(String(16), default="upi")
+    note: Mapped[str | None] = mapped_column(Text, nullable=True)
     source: Mapped[str] = mapped_column(String(24), default="manual")
     utr_ref: Mapped[str | None] = mapped_column(String(64))
     raw_note: Mapped[str | None] = mapped_column(Text)

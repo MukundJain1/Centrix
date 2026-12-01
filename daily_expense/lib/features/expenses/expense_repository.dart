@@ -22,7 +22,10 @@ class ExpenseRepository extends ChangeNotifier {
   void _syncTodayToNative() {
     final now = DateTime.now();
     final todayExpenseList = on(now)
-        .where((e) => ExpenseCategories.countsAsExpense(e.category))
+        .where(
+          (e) =>
+              e.isExpense && ExpenseCategories.countsAsExpense(e.category),
+        )
         .toList();
     final todayTotal =
         todayExpenseList.fold<double>(0, (sum, e) => sum + e.amount);
@@ -157,6 +160,38 @@ class ExpenseRepository extends ChangeNotifier {
     await load(force: true);
   }
 
+  // --------------------------------------------------- Passbook Queries
+
+  Future<Map<String, dynamic>?> fetchPassbook({
+    String flow = 'all',
+    String timeline = 'this_month',
+    int? year,
+    int? month,
+    String? paymentMode,
+    String? query,
+  }) async {
+    try {
+      final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+      final params = <String, String>{
+        'flow': flow,
+        'timeline': timeline,
+        'tz_offset_minutes': '$offsetMinutes',
+        if (year != null) 'year': '$year',
+        if (month != null) 'month': '$month',
+        if (paymentMode != null && paymentMode.isNotEmpty)
+          'payment_mode': paymentMode,
+        if (query != null && query.trim().isNotEmpty) 'q': query.trim(),
+      };
+      final uri = Uri(
+        path: '/v1/transactions/passbook',
+        queryParameters: params,
+      ).toString();
+      final body = await _api.send('GET', uri);
+      if (body is Map<String, dynamic>) return body;
+    } catch (_) {}
+    return null;
+  }
+
   // --------------------------------------------------- Summary Queries
 
   Future<Map<String, dynamic>?> fetchSummary({
@@ -211,6 +246,56 @@ class ExpenseRepository extends ChangeNotifier {
     return null;
   }
 
+  // --------------------------------------------------- Limits (Budgets)
+
+  Future<Map<String, dynamic>?> fetchLimitsOverview({
+    int? year,
+    int? month,
+  }) async {
+    try {
+      final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+      final params = <String, String>{
+        'tz_offset_minutes': '$offsetMinutes',
+        if (year != null) 'year': '$year',
+        if (month != null) 'month': '$month',
+      };
+      final uri = Uri(
+        path: '/v1/budgets',
+        queryParameters: params,
+      ).toString();
+      final body = await _api.send('GET', uri);
+      if (body is Map<String, dynamic>) return body;
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> upsertCategoryBudget({
+    required String category,
+    required double monthlyLimit,
+    int alertPct = 80,
+  }) async {
+    final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+    final uri = Uri(
+      path: '/v1/budgets',
+      queryParameters: {'tz_offset_minutes': '$offsetMinutes'},
+    ).toString();
+    await _api.send(
+      'PUT',
+      uri,
+      data: {
+        'category': category,
+        'monthly_limit': monthlyLimit,
+        'alert_pct': alertPct,
+      },
+    );
+    notifyListeners();
+  }
+
+  Future<void> deleteCategoryBudget(String budgetId) async {
+    await _api.send('DELETE', '/v1/budgets/$budgetId');
+    notifyListeners();
+  }
+
   // --------------------------------------------------- Statement Import
 
   Future<StatementPreview> previewBankStatement({
@@ -254,11 +339,25 @@ class ExpenseRepository extends ChangeNotifier {
 
   // --------------------------------------------------- Transaction Mutations
 
+  Future<int> recordBatch(List<Map<String, dynamic>> payloads) async {
+    if (payloads.isEmpty) return 0;
+    final body = await _api.send(
+      'POST',
+      '/v1/transactions/batch',
+      data: payloads,
+    ) as Map<String, dynamic>;
+    await load(force: true);
+    return (body['imported_count'] as num?)?.toInt() ?? 0;
+  }
+
   Future<Expense> record({
     required double amount,
     required String merchant,
     String? payeeVpa,
     String? category,
+    String txType = 'expense',
+    String? paymentMode,
+    String? note,
     String source = 'manual',
     String? utrRef,
     String? rawNote,
@@ -272,6 +371,9 @@ class ExpenseRepository extends ChangeNotifier {
         'merchant': merchant,
         'payee_vpa': payeeVpa,
         'category': category,
+        'tx_type': txType,
+        if (paymentMode != null) 'payment_mode': paymentMode,
+        if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
         'source': source,
         'utr_ref': utrRef,
         'raw_note': rawNote,
@@ -365,6 +467,29 @@ class ExpenseRepository extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<int> deleteByDateRange({
+    required DateTime startDate,
+    required DateTime endDate,
+  }) async {
+    String fmt(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+    final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
+    final uri = Uri(
+      path: '/v1/transactions/by-range',
+      queryParameters: {
+        'start_date': fmt(startDate),
+        'end_date': fmt(endDate),
+        'tz_offset_minutes': '$offsetMinutes',
+      },
+    ).toString();
+
+    final body = await _api.send('DELETE', uri) as Map<String, dynamic>;
+    final count = (body['updated_count'] as num?)?.toInt() ?? 0;
+    await load(force: true);
+    return count;
+  }
+
   void add(Expense expense) {
     _expenses.insert(0, expense);
     _syncTodayToNative();
@@ -374,6 +499,9 @@ class ExpenseRepository extends ChangeNotifier {
       merchant: expense.merchant,
       payeeVpa: expense.payeeVpa,
       category: expense.category,
+      txType: expense.txType,
+      paymentMode: expense.paymentMode,
+      note: expense.note,
       source: expense.source,
       utrRef: expense.utrRef,
       occurredAt: expense.date,
@@ -403,6 +531,9 @@ class ExpenseRepository extends ChangeNotifier {
   }
 
   double totalOn(DateTime day) => on(day)
-      .where((e) => ExpenseCategories.countsAsExpense(e.category))
+      .where(
+        (e) =>
+            e.isExpense && ExpenseCategories.countsAsExpense(e.category),
+      )
       .fold<double>(0, (sum, e) => sum + e.amount);
 }

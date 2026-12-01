@@ -254,6 +254,28 @@ _KEYWORD_MAP: list[tuple[str, tuple[str, ...]]] = [
     ),
 ]
 
+_ATM_OR_SELF_KEYWORDS = (
+    "atm withdrawal",
+    "atm wdl",
+    "cash withdrawal",
+    "self transfer",
+    "own account",
+    "own a/c",
+    "internal transfer",
+)
+
+
+def classify_income_label(searchable: str) -> str:
+    """Returns a clear income sub-label for credited money."""
+    s = searchable.lower()
+    if any(k in s for k in ("salary", "payroll", "stipend", "wages")):
+        return "Salary"
+    if any(k in s for k in ("refund", "reversal", "rev-", "returned")):
+        return "Refund"
+    if any(k in s for k in ("cashback", "reward", "int.pd", "interest", "dividend")):
+        return "Cashback & Interest"
+    return "Payback & Family"
+
 
 def normalize_payee(merchant: str) -> str:
     cleaned = re.sub(r"[^a-z0-9\s@._-]", " ", merchant.lower())
@@ -325,14 +347,29 @@ async def classify_payee(
     payee_vpa: str | None = None,
     allowed_categories: set[str] | None = None,
     builtin_name_map: dict[str, str] | None = None,
-) -> tuple[str, str, str | None]:
-    """Returns (category, normalized_payee, normalized_vpa)."""
+    tx_type: str = "expense",
+    raw_note: str | None = None,
+) -> tuple[str, str, str | None, str]:
+    """Returns (category, normalized_payee, normalized_vpa, resolved_tx_type)."""
     norm_name = normalize_payee(merchant)
     norm_vpa = normalize_vpa(payee_vpa)
     keys = build_rule_keys(norm_name, norm_vpa)
     valid_set = allowed_categories if allowed_categories is not None else VALID_CATEGORIES
     b_map = builtin_name_map or {}
 
+    searchable = f"{norm_name} {norm_vpa or ''} {(raw_note or '').lower()}".strip()
+
+    # 1. Credited money (Income) gets classified into Salary / Refund / Cashback / Payback & Family
+    if tx_type == "income":
+        income_cat = classify_income_label(searchable)
+        return income_cat, norm_name, norm_vpa, "income"
+
+    # 2. ATM cash withdrawals & self-transfers are 'moved' (withdrawn to cash, not spent yet)
+    if tx_type == "moved" or any(kw in searchable for kw in _ATM_OR_SELF_KEYWORDS):
+        family_cat = b_map.get("Friends & Family", "Friends & Family")
+        return family_cat, norm_name, norm_vpa, "moved"
+
+    # 3. Saved user merchant rule
     if keys:
         rows = (
             await session.scalars(
@@ -345,16 +382,16 @@ async def classify_payee(
         by_key = {r.match_key: r.category for r in rows}
         for key in keys:
             if key in by_key and by_key[key] in valid_set:
-                return by_key[key], norm_name, norm_vpa
+                return by_key[key], norm_name, norm_vpa, "expense"
 
-    searchable = f"{norm_name} {norm_vpa or ''}".strip()
+    # 4. Keyword match for Indian merchants
     for category, keywords in _KEYWORD_MAP:
         for kw in keywords:
             if kw in searchable:
                 resolved = b_map.get(category, category)
-                return resolved, norm_name, norm_vpa
+                return resolved, norm_name, norm_vpa, "expense"
 
-    return b_map.get("Other", "Other"), norm_name, norm_vpa
+    return b_map.get("Other", "Other"), norm_name, norm_vpa, "expense"
 
 
 async def save_merchant_rule(

@@ -10,8 +10,11 @@ import '../expenses/expense.dart';
 import '../expenses/expense_repository.dart';
 import '../expenses/upi_listener_bridge.dart';
 import '../expenses/widgets/create_category_sheet.dart';
+import '../expenses/widgets/quick_log_sheet.dart';
 import '../expenses/widgets/recategorize_sheet.dart';
+import '../limits/limits_screen.dart';
 import '../onboarding/onboarding_screen.dart';
+import '../passbook/passbook_screen.dart';
 import '../profile/edit_profile_screen.dart';
 import '../settings/app_settings.dart';
 import '../settings/settings_screen.dart';
@@ -42,18 +45,15 @@ class _DashboardScreenState extends State<DashboardScreen>
   CalendarFormat _calendarFormat = CalendarFormat.week;
 
   static const _months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  static const _tabTitles = [
+    'Today',
+    'Passbook',
+    'Limits',
+    'Insights',
   ];
 
   @override
@@ -115,10 +115,7 @@ class _DashboardScreenState extends State<DashboardScreen>
     }
   }
 
-  // ------------------------------------------------------------- helpers
-
   bool _isToday(DateTime d) => isSameDay(d, DateTime.now());
-
   String _dayLabel(DateTime d) => '${d.day} ${_months[d.month - 1]}';
 
   String _formatTime(DateTime d) {
@@ -137,8 +134,6 @@ class _DashboardScreenState extends State<DashboardScreen>
         return StartingDayOfWeek.saturday;
     }
   }
-
-  // ------------------------------------------------------------- actions
 
   void _toggleCalendar() {
     setState(() {
@@ -196,8 +191,8 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
-  Future<void> _openEditBaseline() async {
-    Navigator.pop(context);
+  Future<void> _openEditBaseline({bool fromModal = true}) async {
+    if (fromModal) Navigator.pop(context);
     final newLimit = await Navigator.push<double>(
       context,
       MaterialPageRoute(
@@ -288,7 +283,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                     color: AppColors.primaryAccent,
                   ),
                   title: const Text(
-                    "Savings Vault",
+                    'Savings Vault & Goals',
                     style: TextStyle(color: AppColors.textPrimary),
                   ),
                   trailing: const Icon(
@@ -303,7 +298,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                     color: AppColors.primaryAccent,
                   ),
                   title: const Text(
-                    "Import Bank Statement",
+                    'Import Bank Statement',
                     style: TextStyle(color: AppColors.textPrimary),
                   ),
                   trailing: const Icon(
@@ -318,7 +313,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                     color: AppColors.primaryAccent,
                   ),
                   title: const Text(
-                    "Custom Categories",
+                    'Manage Categories',
                     style: TextStyle(color: AppColors.textPrimary),
                   ),
                   trailing: const Icon(
@@ -333,7 +328,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                     color: AppColors.primaryAccent,
                   ),
                   title: const Text(
-                    "Edit Profile",
+                    'Edit Profile',
                     style: TextStyle(color: AppColors.textPrimary),
                   ),
                   trailing: const Icon(
@@ -348,14 +343,14 @@ class _DashboardScreenState extends State<DashboardScreen>
                     color: AppColors.primaryAccent,
                   ),
                   title: const Text(
-                    "Edit Baseline",
+                    'Edit Baseline',
                     style: TextStyle(color: AppColors.textPrimary),
                   ),
                   trailing: const Icon(
                     Icons.chevron_right,
                     color: AppColors.textMuted,
                   ),
-                  onTap: _openEditBaseline,
+                  onTap: () => _openEditBaseline(fromModal: true),
                 ),
                 ListTile(
                   leading: const Icon(
@@ -363,7 +358,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                     color: AppColors.primaryAccent,
                   ),
                   title: const Text(
-                    "App Settings",
+                    'App Settings & Auto-Tracking',
                     style: TextStyle(color: AppColors.textPrimary),
                   ),
                   trailing: const Icon(
@@ -378,7 +373,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                     color: AppColors.danger,
                   ),
                   title: const Text(
-                    "Logout",
+                    'Logout',
                     style: TextStyle(color: AppColors.danger),
                   ),
                   onTap: _logout,
@@ -392,8 +387,6 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
-  // --------------------------------------------------------------- build
-
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -402,7 +395,7 @@ class _DashboardScreenState extends State<DashboardScreen>
         backgroundColor: Colors.transparent,
         elevation: 0,
         title: Text(
-          _currentIndex == 0 ? "Overview" : "Summary",
+          _tabTitles[_currentIndex],
           style: const TextStyle(
             color: AppColors.textPrimary,
             fontWeight: FontWeight.bold,
@@ -455,29 +448,76 @@ class _DashboardScreenState extends State<DashboardScreen>
       ),
       body: IndexedStack(
         index: _currentIndex,
-        children: [_buildDashboardTab(), const SummaryScreen()],
-      ),
-      bottomNavigationBar: BottomNavigationBar(
-        backgroundColor: AppColors.inputSurface,
-        selectedItemColor: AppColors.primaryAccent,
-        unselectedItemColor: AppColors.textMuted,
-        currentIndex: _currentIndex,
-        onTap: (index) => setState(() => _currentIndex = index),
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.dashboard_rounded),
-            label: "Dashboard",
+        children: [
+          _buildTodayTab(),
+          const PassbookScreen(),
+          LimitsScreen(
+            dailyLimit: _dailyLimit,
+            onEditBaseline: () => _openEditBaseline(fromModal: false),
           ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.pie_chart_rounded),
-            label: "Summary",
-          ),
+          const SummaryScreen(),
         ],
+      ),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () => showQuickLogSheet(
+          context,
+          initialDate: _currentIndex == 0 ? _selectedDay : DateTime.now(),
+        ),
+        backgroundColor: AppColors.primaryAccent,
+        foregroundColor: AppColors.background,
+        elevation: 4,
+        shape: const CircleBorder(),
+        child: const Icon(Icons.add_rounded, size: 28),
+      ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.centerDocked,
+      bottomNavigationBar: BottomAppBar(
+        color: AppColors.inputSurface,
+        shape: const CircularNotchedRectangle(),
+        notchMargin: 8,
+        padding: EdgeInsets.zero,
+        child: SizedBox(
+          height: 62,
+          child: Row(
+            children: [
+              _navItem(0, Icons.today_rounded, 'Today'),
+              _navItem(1, Icons.menu_book_rounded, 'Passbook'),
+              const SizedBox(width: 48),
+              _navItem(2, Icons.speed_rounded, 'Limits'),
+              _navItem(3, Icons.insights_rounded, 'Insights'),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildDashboardTab() {
+  Widget _navItem(int index, IconData icon, String label) {
+    final selected = _currentIndex == index;
+    final color = selected ? AppColors.primaryAccent : AppColors.textMuted;
+
+    return Expanded(
+      child: InkWell(
+        onTap: () => setState(() => _currentIndex = index),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 22, color: color),
+            const SizedBox(height: 3),
+            Text(
+              label,
+              style: TextStyle(
+                color: color,
+                fontSize: 11,
+                fontWeight: selected ? FontWeight.bold : FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTodayTab() {
     return ListenableBuilder(
       listenable: Listenable.merge([_settings, _repo]),
       builder: (context, _) {
@@ -493,7 +533,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 640),
             child: ListView(
-              padding: const EdgeInsets.only(bottom: 24),
+              padding: const EdgeInsets.only(bottom: 32),
               children: [
                 Padding(
                   padding: EdgeInsets.all(hPad),
@@ -510,7 +550,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                     children: [
                       const Expanded(
                         child: Text(
-                          "Transactions",
+                          'Transactions',
                           style: TextStyle(
                             color: AppColors.textPrimary,
                             fontSize: 18,
@@ -544,8 +584,6 @@ class _DashboardScreenState extends State<DashboardScreen>
       },
     );
   }
-
-  // --------------------------------------------------------- budget card
 
   Widget _buildBudgetCard(DateTime day, double spent) {
     final limit = _dailyLimit;
@@ -583,8 +621,8 @@ class _DashboardScreenState extends State<DashboardScreen>
             children: [
               Text(
                 _isToday(day)
-                    ? "Remaining Today"
-                    : "Remaining on ${_dayLabel(day)}",
+                    ? 'Remaining Today'
+                    : 'Remaining on ${_dayLabel(day)}',
                 style: const TextStyle(
                   color: AppColors.textMuted,
                   fontSize: 14,
@@ -667,8 +705,6 @@ class _DashboardScreenState extends State<DashboardScreen>
       ),
     );
   }
-
-  // ------------------------------------------------------------ calendar
 
   Widget _buildCalendar() {
     final expanded = _calendarFormat == CalendarFormat.month;
@@ -821,8 +857,6 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
-  // -------------------------------------------------------- transactions
-
   Widget _buildEmptyState(double hPad) {
     return Padding(
       padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
@@ -835,7 +869,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           ),
           const SizedBox(height: 10),
           const Text(
-            "No spends yet",
+            'No entries yet',
             style: TextStyle(
               color: AppColors.textPrimary,
               fontSize: 16,
@@ -844,7 +878,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           ),
           const SizedBox(height: 4),
           const Text(
-            "Nothing logged for this day.",
+            'Tap + below to log cash, income or a transfer.',
             textAlign: TextAlign.center,
             style: TextStyle(color: AppColors.textMuted, fontSize: 13),
           ),
@@ -916,7 +950,15 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   Widget _buildTransactionTile(Expense e) {
     final meta = ExpenseCategories.of(e.category);
-    final isExpense = meta.countsAsExpense;
+    final isInc = e.isIncome;
+    final isExcluded = e.isMoved || !meta.countsAsExpense;
+
+    final amountColor = isInc
+        ? AppColors.success
+        : isExcluded
+            ? AppColors.warning
+            : AppColors.danger;
+    final prefix = isInc ? '+' : (isExcluded ? '' : '-');
 
     return InkWell(
       borderRadius: BorderRadius.circular(16),
@@ -933,10 +975,14 @@ class _DashboardScreenState extends State<DashboardScreen>
             Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: meta.color.withValues(alpha: 0.16),
+                color: (isInc ? AppColors.success : meta.color)
+                    .withValues(alpha: 0.16),
                 borderRadius: BorderRadius.circular(12),
               ),
-              child: Icon(meta.icon, color: meta.color),
+              child: Icon(
+                isInc ? Icons.south_west_rounded : meta.icon,
+                color: isInc ? AppColors.success : meta.color,
+              ),
             ),
             const SizedBox(width: 16),
             Expanded(
@@ -959,13 +1005,31 @@ class _DashboardScreenState extends State<DashboardScreen>
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
-                        "${e.category} • ${_formatTime(e.date)}",
+                        '${isInc ? 'Income' : e.category} • ${_formatTime(e.date)}',
                         style: const TextStyle(
                           color: AppColors.textMuted,
                           fontSize: 12,
                         ),
                       ),
-                      if (!isExpense)
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: AppColors.background,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          e.paymentModeLabel,
+                          style: const TextStyle(
+                            color: AppColors.secondaryAccent,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      if (!isInc && isExcluded)
                         Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 6,
@@ -991,11 +1055,9 @@ class _DashboardScreenState extends State<DashboardScreen>
             ),
             const SizedBox(width: 8),
             Text(
-              isExpense
-                  ? "-${_settings.money(e.amount)}"
-                  : _settings.money(e.amount),
+              '$prefix${_settings.money(e.amount)}',
               style: TextStyle(
-                color: isExpense ? AppColors.danger : AppColors.textMuted,
+                color: amountColor,
                 fontWeight: FontWeight.bold,
                 fontSize: 16,
               ),

@@ -7,6 +7,7 @@ data class ParsedUpiPayment(
     val merchant: String,
     val payeeVpa: String?,
     val utrRef: String?,
+    val txType: String,
     val source: String,
     val sourceApp: String,
     val rawNote: String,
@@ -56,20 +57,13 @@ object UpiNotificationParser {
         "com.samsung.android.messaging",            // Samsung Messages
     )
 
-    private val IGNORE_KEYWORDS = listOf(
-        "received",
-        "credited",
-        "refund",
-        "cashback",
-        "reward",
-        "won ",
+    private val ALWAYS_IGNORE_KEYWORDS = listOf(
         "request",
         "requested",
         "collect",
         "declined",
         "failed",
         "unsuccessful",
-        "reversed",
         "otp",
         "one time password",
         "verification code",
@@ -77,8 +71,37 @@ object UpiNotificationParser {
         "is due",
         "due on",
         "autopay mandate",
-        "available bal",
-        "avl bal",
+        "pre-approved",
+        "loan",
+        "credit limit",
+        "minimum balance",
+        "min balance",
+        "low balance",
+        "amb not maintained",
+        "eod balance",
+        "closing balance",
+        "opening balance",
+        "balance as on",
+        "balance in a/c",
+        "balance in your a/c",
+        "a/c balance is",
+        "account balance is",
+        "your balance is",
+        "net balance",
+        "ledger bal",
+        "clear bal",
+    )
+
+    // Strong transaction verbs that prove money actually moved (not just a balance summary)
+    private val ACTIVE_TX_VERB_REGEX = Regex(
+        """\b(?:debited|credited|paid|sent|received|withdrawn|spent|refunded|refund|cashback|salary|deposited|purchase|transferred|trf)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Balance summary SMS that start with "Available bal..." or "Avl bal..." without an active debit/credit verb
+    private val BALANCE_ONLY_PREFIX_REGEX = Regex(
+        """^\s*(?:dear\s+customer[,\s]*)?(?:your\s+|ur\s+)?(?:available|avl|clear|current|ledger|total|a/c|acct|account)?\s*bal(?:ance)?\b""",
+        RegexOption.IGNORE_CASE
     )
 
     private val DEBIT_KEYWORDS = listOf(
@@ -90,6 +113,17 @@ object UpiNotificationParser {
         "transferred",
         "purchase",
         "withdrawn",
+    )
+
+    private val CREDIT_KEYWORDS = listOf(
+        "credited",
+        "received",
+        "deposited",
+        "refund",
+        "cashback",
+        "salary",
+        "reversed",
+        "clearing",
     )
 
     private val FINANCIAL_CONTEXT_KEYWORDS = listOf(
@@ -107,20 +141,60 @@ object UpiNotificationParser {
         "@",
     )
 
+    private val BANK_ACCOUNT_NOISE = listOf(
+        "hdfc bank",
+        "icici bank",
+        "sbi bank",
+        "state bank",
+        "axis bank",
+        "kotak bank",
+        "idfc bank",
+        "yes bank",
+        "punjab national",
+        "bank of baroda",
+        "canara bank",
+        "union bank",
+        "bank a/c",
+        "bank a",
+        "a/c",
+        "acct",
+        "account",
+        "from hdfc",
+        "from icici",
+        "from sbi",
+        "from axis",
+        "from kotak",
+        "your a/c",
+        "ur a/c",
+        "saving a/c",
+        "savings a/c",
+        "current a/c",
+    )
+
     private val AMOUNT_REGEX = Regex(
-        """(?:₹|rs\.?|inr)\s*([0-9]{1,3}(?:,[0-9]{2,3})*(?:\.[0-9]{1,2})?|[0-9]+(?:\.[0-9]{1,2})?)""",
+        """(?:₹|rs\.?|inr)\s*((?:[0-9]{1,3}(?:,[0-9]{2,3})+|[0-9]+)(?:\.[0-9]{1,2})?)(?!\d)""",
         RegexOption.IGNORE_CASE
     )
 
     private val UTR_REGEX = Regex(
-        """(?:upi\s*(?:ref|txn|transaction)?\s*(?:no|id)?|utr|ref\s*no)[:\s#-]*([0-9]{12})""",
+        """(?:upi\s*(?:ref|txn|transaction)?\s*(?:no|id)?|utr|ref\s*no|ref)[:\s#-]*([0-9]{12})""",
         RegexOption.IGNORE_CASE
     )
 
     private val VPA_REGEX = Regex("""([a-zA-Z0-9._-]+@[a-zA-Z0-9]+)""")
 
-    private val PAYEE_REGEX = Regex(
-        """\b(?:paid|sent|debited|spent|transferred)?[^a-z0-9]*(?:₹|rs\.?|inr)?\s*[0-9,.]*\s*(?:to|at|towards|info[:\s]+upi/[a-z]+/[0-9]+/)\s*([a-zA-Z0-9 &._'-]{2,60})""",
+    private val EXPLICIT_TO_REGEX = Regex(
+        """(?:^|\n|\s)to\s+(?:vpa\s+[a-zA-Z0-9._-]+@[a-zA-Z0-9]+\s*[-–(:]?\s*)?([a-zA-Z0-9 &._'-]{2,60}?)(?=\s*(?:\n|\bon\b|\bvia\b|\busing\b|\bref\b|\butr\b|\bupi\b|\btxn\b|\bfor\b|\bnot\b|\bif\b|\bcall\b|\bsms\b|\bavl\b|\bbal\b|\(|$))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val TRANSFER_TO_REGEX = Regex(
+        """(?:paid\s+to|sent\s+to|transferred\s+to|trf\s+to|payment\s+to|debited\s+towards|spent\s+at|purchase\s+at|info[:\s]+upi/[a-z0-9]+/[0-9]+/)\s*([a-zA-Z0-9 &._'-]{2,60}?)(?=\s*(?:\n|\bon\b|\bvia\b|\bfrom\b|\bref\b|\butr\b|\bupi\b|\btxn\b|\bfor\b|\(|$))""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val CREDIT_FROM_REGEX = Regex(
+        """(?:received\s+from|credited\s+by|credited\s+from|from\s+vpa\s+[a-zA-Z0-9._-]+@[a-zA-Z0-9]+\s*[-–(:]?\s*|by\s+transfer\s*[-–:]?\s*)([a-zA-Z0-9 &._'-]{2,60}?)(?=\s*(?:\n|\bon\b|\bvia\b|\bref\b|\butr\b|\bupi\b|\btxn\b|\binto\b|\bto\b|\(|$))""",
         RegexOption.IGNORE_CASE
     )
 
@@ -128,6 +202,26 @@ object UpiNotificationParser {
         """^(?:paid|sent)\s+(?:₹|rs\.?|inr)?\s*[0-9,.]+\s+to\s+(.+)$""",
         RegexOption.IGNORE_CASE
     )
+
+    private fun isBalanceOnlyMessage(cleanBody: String, lower: String): Boolean {
+        if (BALANCE_ONLY_PREFIX_REGEX.containsMatchIn(cleanBody)) return true
+        // Strip trailing "Avl Bal: Rs.XXXXX" clause so balance words in footers never confuse verb matching
+        val primaryClause = lower.split(
+            Regex("""\b(?:avl\s*bal|available\s*bal|clear\s*bal|ledger\s*bal|closing\s*bal|updated\s*bal)\b""")
+        ).firstOrNull().orEmpty()
+        if (!ACTIVE_TX_VERB_REGEX.containsMatchIn(primaryClause)) {
+            return true
+        }
+        return false
+    }
+
+    private fun resolveTxType(primaryLower: String): String? {
+        val isCredit = CREDIT_KEYWORDS.any { primaryLower.contains(it) }
+        val isDebit = DEBIT_KEYWORDS.any { primaryLower.contains(it) }
+        if (!isCredit && !isDebit) return null
+        if (isCredit) return "income"
+        return "expense"
+    }
 
     fun parse(
         packageName: String,
@@ -145,9 +239,13 @@ object UpiNotificationParser {
         if (combined.isBlank()) return null
 
         val lower = combined.lowercase(Locale.ROOT)
+        if (ALWAYS_IGNORE_KEYWORDS.any { lower.contains(it) }) return null
+        if (isBalanceOnlyMessage(combined, lower)) return null
 
-        if (IGNORE_KEYWORDS.any { lower.contains(it) }) return null
-        if (DEBIT_KEYWORDS.none { lower.contains(it) }) return null
+        val primaryLower = lower.split(
+            Regex("""\b(?:avl\s*bal|available\s*bal|clear\s*bal|ledger\s*bal|closing\s*bal)\b""")
+        ).firstOrNull().orEmpty()
+        val txType = resolveTxType(primaryLower) ?: return null
 
         if (packageName !in KNOWN_PAYMENT_PACKAGES &&
             FINANCIAL_CONTEXT_KEYWORDS.none { lower.contains(it) }
@@ -159,6 +257,7 @@ object UpiNotificationParser {
             title = title.trim(),
             body = body.trim(),
             combined = combined,
+            txType = txType,
             source = "upi_notification",
             sourceApp = packageName,
             timestampMillis = postTimeMillis,
@@ -171,7 +270,6 @@ object UpiNotificationParser {
         timestampMillis: Long,
     ): ParsedUpiPayment? {
         val cleanSender = sender.trim()
-        // Ignore personal 10-digit phone numbers completely.
         val digitsOnly = cleanSender.replace(Regex("""[^0-9]"""), "")
         if (cleanSender.startsWith("+") || digitsOnly.length >= 10) return null
 
@@ -179,14 +277,20 @@ object UpiNotificationParser {
         if (cleanBody.isBlank()) return null
 
         val lower = cleanBody.lowercase(Locale.ROOT)
-        if (IGNORE_KEYWORDS.any { lower.contains(it) }) return null
-        if (DEBIT_KEYWORDS.none { lower.contains(it) }) return null
+        if (ALWAYS_IGNORE_KEYWORDS.any { lower.contains(it) }) return null
         if (FINANCIAL_CONTEXT_KEYWORDS.none { lower.contains(it) }) return null
+        if (isBalanceOnlyMessage(cleanBody, lower)) return null
+
+        val primaryLower = lower.split(
+            Regex("""\b(?:avl\s*bal|available\s*bal|clear\s*bal|ledger\s*bal|closing\s*bal)\b""")
+        ).firstOrNull().orEmpty()
+        val txType = resolveTxType(primaryLower) ?: return null
 
         return buildPayment(
             title = "",
             body = cleanBody,
-            combined = cleanBody,
+            combined = cleanBody.replace(Regex("""\s+"""), " "),
+            txType = txType,
             source = "sms",
             sourceApp = cleanSender.ifEmpty { "BANK_SMS" },
             timestampMillis = timestampMillis,
@@ -197,24 +301,31 @@ object UpiNotificationParser {
         title: String,
         body: String,
         combined: String,
+        txType: String,
         source: String,
         sourceApp: String,
         timestampMillis: Long,
     ): ParsedUpiPayment? {
-        val amountMatch = AMOUNT_REGEX.find(combined) ?: return null
+        // Match the transaction amount BEFORE any "Avl Bal: Rs.XXXX" suffix
+        val primarySegment = combined.split(
+            Regex("""\b(?:avl\s*bal|available\s*bal|clear\s*bal|ledger\s*bal|closing\s*bal)\b""", RegexOption.IGNORE_CASE)
+        ).firstOrNull().orEmpty()
+
+        val amountMatch = AMOUNT_REGEX.find(primarySegment) ?: return null
         val rawAmount = amountMatch.groupValues[1].replace(",", "")
         val amount = rawAmount.toDoubleOrNull() ?: return null
         if (amount <= 0.0 || amount > 10_000_000.0) return null
 
         val vpa = VPA_REGEX.find(combined)?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
         val utr = UTR_REGEX.find(combined)?.groupValues?.getOrNull(1)
-        val merchant = extractMerchant(title, body, vpa)
+        val merchant = extractMerchant(title, body, vpa, txType)
 
         return ParsedUpiPayment(
             amount = amount,
             merchant = merchant,
             payeeVpa = vpa,
             utrRef = utr,
+            txType = txType,
             source = source,
             sourceApp = sourceApp,
             rawNote = combined.take(300),
@@ -222,22 +333,56 @@ object UpiNotificationParser {
         )
     }
 
-    private fun extractMerchant(title: String, body: String, vpa: String?): String {
-        TITLE_PAID_TO_REGEX.find(title)?.groupValues?.getOrNull(1)?.let { candidate ->
-            val cleaned = cleanPayeeName(candidate)
-            if (cleaned.isNotBlank()) return cleaned
+    private fun isBankHeaderNoise(candidate: String): Boolean {
+        val lower = candidate.lowercase(Locale.ROOT).trim()
+        if (lower.length < 2) return true
+        if (lower == "clearing" || lower == "bank" || lower == "upi" || lower == "vpa") return true
+        return BANK_ACCOUNT_NOISE.any { lower == it || lower.startsWith(it) || lower.contains("bank a/c") }
+    }
+
+    private fun extractMerchant(
+        title: String,
+        body: String,
+        vpa: String?,
+        txType: String,
+    ): String {
+        val lowerAll = "$title $body".lowercase(Locale.ROOT)
+        if (txType == "income") {
+            if (lowerAll.contains("salary")) return "Salary"
+            if (lowerAll.contains("refund")) return "Refund"
+            if (lowerAll.contains("cashback")) return "Cashback"
+
+            CREDIT_FROM_REGEX.find("$title\n$body")?.groupValues?.getOrNull(1)?.let { candidate ->
+                val cleaned = cleanPayeeName(candidate)
+                if (!isBankHeaderNoise(cleaned)) return cleaned
+            }
         }
 
-        val searchSpace = "$title$body".trim()
-        PAYEE_REGEX.find(searchSpace)?.groupValues?.getOrNull(1)?.let { candidate ->
+        TITLE_PAID_TO_REGEX.find(title)?.groupValues?.getOrNull(1)?.let { candidate ->
             val cleaned = cleanPayeeName(candidate)
-            if (cleaned.isNotBlank()) return cleaned
+            if (!isBankHeaderNoise(cleaned)) return cleaned
+        }
+
+        val multiLineSpace = "$title\n$body".trim()
+
+        TRANSFER_TO_REGEX.find(multiLineSpace)?.groupValues?.getOrNull(1)?.let { candidate ->
+            val cleaned = cleanPayeeName(candidate)
+            if (!isBankHeaderNoise(cleaned)) return cleaned
+        }
+
+        for (match in EXPLICIT_TO_REGEX.findAll(multiLineSpace)) {
+            val candidate = match.groupValues.getOrNull(1).orEmpty()
+            val cleaned = cleanPayeeName(candidate)
+            if (!isBankHeaderNoise(cleaned)) {
+                return cleaned
+            }
         }
 
         val lowerTitle = title.lowercase(Locale.ROOT)
         if (title.length in 2..45 &&
             !lowerTitle.contains("payment") &&
             !lowerTitle.contains("debited") &&
+            !lowerTitle.contains("credited") &&
             !lowerTitle.contains("alert") &&
             !lowerTitle.contains("super.money") &&
             !lowerTitle.contains("google pay") &&
@@ -246,7 +391,7 @@ object UpiNotificationParser {
             AMOUNT_REGEX.find(title) == null
         ) {
             val cleaned = cleanPayeeName(title)
-            if (cleaned.isNotBlank()) return cleaned
+            if (!isBankHeaderNoise(cleaned)) return cleaned
         }
 
         if (!vpa.isNullOrBlank() && vpa.contains("@")) {
@@ -254,7 +399,7 @@ object UpiNotificationParser {
                 .replace(Regex("""[._-]+"""), " ")
                 .replace(Regex("""\d+$"""), "")
                 .trim()
-            if (handle.length >= 2) {
+            if (handle.length >= 2 && !isBankHeaderNoise(handle)) {
                 return handle.split(" ")
                     .filter { it.isNotBlank() }
                     .joinToString(" ") { word ->
@@ -263,14 +408,14 @@ object UpiNotificationParser {
             }
         }
 
-        return "UPI Payment"
+        return if (txType == "income") "Bank Credit" else "UPI Payment"
     }
 
     private fun cleanPayeeName(raw: String): String {
         var name = raw
             .split(
                 Regex(
-                    """\b(?:via|using|from|on|for|upi|ref|utr|txn|a/c|acct|id|avl|bal)\b""",
+                    """\b(?:via|using|from|on|for|upi|ref|utr|txn|a/c|acct|id|avl|bal|neft|imps|rtgs|not|if|call|sms)\b""",
                     RegexOption.IGNORE_CASE
                 )
             )
@@ -280,6 +425,12 @@ object UpiNotificationParser {
         name = name.substringBefore("(").substringBefore("@")
         name = name.replace(Regex("""[^a-zA-Z0-9 &._'-]"""), " ")
         name = name.replace(Regex("""\s+"""), " ").trim(' ', '.', '-', '_')
+
+        if (name.length >= 3 && name == name.uppercase(Locale.ROOT)) {
+            name = name.lowercase(Locale.ROOT).split(" ")
+                .filter { it.isNotBlank() }
+                .joinToString(" ") { w -> w.replaceFirstChar { it.titlecase(Locale.ROOT) } }
+        }
         return name.take(80)
     }
 }

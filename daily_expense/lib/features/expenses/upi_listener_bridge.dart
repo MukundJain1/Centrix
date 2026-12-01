@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -94,6 +95,112 @@ class UpiListenerBridge {
       default:
         return SmsPermissionOutcome.denied;
     }
+  }
+
+  Future<bool> isReadSmsPermissionGranted() async {
+    if (!isSupported) return false;
+    try {
+      final granted =
+          await _channel.invokeMethod<bool>('isReadSmsPermissionGranted');
+      return granted ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<SmsPermissionOutcome> requestReadSmsPermission() async {
+    if (!isSupported) return SmsPermissionOutcome.denied;
+    final res =
+        await _channel.invokeMethod<String>('requestReadSmsPermission');
+    switch (res) {
+      case 'granted':
+        return SmsPermissionOutcome.granted;
+      case 'permanently_denied':
+        return SmsPermissionOutcome.permanentlyDenied;
+      default:
+        return SmsPermissionOutcome.denied;
+    }
+  }
+
+  Future<int> scanAndImportPastSms({
+    required int days,
+    void Function(int processed, int total, int imported)? onProgress,
+  }) async {
+    if (!isSupported) return 0;
+
+    // Phase 1: Native background thread scans inbox (smoothly animate 5% -> 38%)
+    var syntheticPct = 5;
+    onProgress?.call(syntheticPct, 100, 0);
+    final scanTicker = Timer.periodic(const Duration(milliseconds: 120), (t) {
+      if (syntheticPct < 38) {
+        syntheticPct += 3;
+        onProgress?.call(syntheticPct, 100, 0);
+      }
+    });
+
+    List<dynamic>? rawList;
+    try {
+      rawList = await _channel.invokeMethod<List<dynamic>>(
+        'scanPastSmsInbox',
+        {'days': days},
+      );
+    } finally {
+      scanTicker.cancel();
+    }
+
+    if (rawList == null || rawList.isEmpty) {
+      onProgress?.call(100, 100, 0);
+      return 0;
+    }
+
+    final total = rawList.length;
+    onProgress?.call((total * 0.42).round(), total, 0);
+
+    final payloads = <Map<String, dynamic>>[];
+    for (final raw in rawList) {
+      final item = Map<String, dynamic>.from(raw as Map);
+      final amount = (item['amount'] as num?)?.toDouble() ?? 0;
+      if (amount <= 0) continue;
+
+      final rawOccurred = item['occurred_at'] as String?;
+      final occurredAt = rawOccurred != null
+          ? DateTime.tryParse(rawOccurred)?.toLocal()
+          : DateTime.now();
+
+      payloads.add({
+        'amount': amount,
+        'merchant': (item['merchant'] as String?) ?? 'Bank SMS',
+        'payee_vpa': item['payee_vpa'],
+        'tx_type': (item['tx_type'] as String?) ?? 'expense',
+        'payment_mode': 'bank',
+        'source': 'sms',
+        'utr_ref': item['utr_ref'],
+        'raw_note': item['raw_note'],
+        'occurred_at': (occurredAt ?? DateTime.now()).toUtc().toIso8601String(),
+      });
+    }
+
+    // Phase 2: Single batch API upload (smoothly advance 45% -> 92% while saving)
+    var currentStep = (total * 0.45).round();
+    final maxStep = (total * 0.92).round();
+    onProgress?.call(currentStep, total, 0);
+
+    final uploadTicker = Timer.periodic(const Duration(milliseconds: 140), (t) {
+      if (currentStep < maxStep) {
+        currentStep = (currentStep + (total / 25).ceil()).clamp(0, maxStep);
+        onProgress?.call(currentStep, total, 0);
+      }
+    });
+
+    int imported = 0;
+    try {
+      imported = await ExpenseRepository.instance.recordBatch(payloads);
+    } finally {
+      uploadTicker.cancel();
+    }
+
+    onProgress?.call(total, total, imported);
+    return imported;
   }
 
   Future<bool> isPostNotificationGranted() async {
@@ -216,6 +323,7 @@ class UpiListenerBridge {
             amount: amount,
             merchant: merchant,
             payeeVpa: item['payee_vpa'] as String?,
+            txType: (item['tx_type'] as String?) ?? 'expense',
             source: (item['source'] as String?) ?? 'upi_notification',
             utrRef: item['utr_ref'] as String?,
             rawNote: item['raw_note'] as String?,

@@ -6,20 +6,29 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.provider.Telephony
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     private val channelName = "com.example.daily_expense/upi_listener"
-    private val smsPermissionRequestCode = 4102
-    private val notifPermissionRequestCode = 4103
+    private val liveSmsPermCode = 4102
+    private val notifPermCode = 4103
+    private val readSmsInboxPermCode = 4104
 
-    private var pendingSmsResult: MethodChannel.Result? = null
+    private val smsExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var pendingLiveSmsResult: MethodChannel.Result? = null
+    private var pendingReadSmsResult: MethodChannel.Result? = null
     private var pendingNotifResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -60,32 +69,82 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "isSmsPermissionGranted" -> {
-                    val granted = ContextCompat.checkSelfPermission(
+                    val receiveOk = ContextCompat.checkSelfPermission(
                         this,
                         Manifest.permission.RECEIVE_SMS
                     ) == PackageManager.PERMISSION_GRANTED
-                    result.success(granted)
+                    result.success(receiveOk)
                 }
 
                 "requestSmsPermission" -> {
-                    val alreadyGranted = ContextCompat.checkSelfPermission(
+                    val receiveOk = ContextCompat.checkSelfPermission(
                         this,
                         Manifest.permission.RECEIVE_SMS
                     ) == PackageManager.PERMISSION_GRANTED
-                    if (alreadyGranted) {
+                    if (receiveOk) {
                         result.success("granted")
                         return@setMethodCallHandler
                     }
-                    if (pendingSmsResult != null) {
+                    if (pendingLiveSmsResult != null) {
                         result.error("IN_PROGRESS", "Permission request already running.", null)
                         return@setMethodCallHandler
                     }
-                    pendingSmsResult = result
+                    pendingLiveSmsResult = result
                     ActivityCompat.requestPermissions(
                         this,
                         arrayOf(Manifest.permission.RECEIVE_SMS),
-                        smsPermissionRequestCode
+                        liveSmsPermCode
                     )
+                }
+
+                "isReadSmsPermissionGranted" -> {
+                    val readOk = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.READ_SMS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    result.success(readOk)
+                }
+
+                "requestReadSmsPermission" -> {
+                    val readOk = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.READ_SMS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (readOk) {
+                        result.success("granted")
+                        return@setMethodCallHandler
+                    }
+                    if (pendingReadSmsResult != null) {
+                        result.error("IN_PROGRESS", "Permission request already running.", null)
+                        return@setMethodCallHandler
+                    }
+                    pendingReadSmsResult = result
+                    ActivityCompat.requestPermissions(
+                        this,
+                        arrayOf(Manifest.permission.READ_SMS),
+                        readSmsInboxPermCode
+                    )
+                }
+
+                "scanPastSmsInbox" -> {
+                    val days = call.argument<Int>("days") ?: 30
+                    val readOk = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.READ_SMS
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!readOk) {
+                        result.error("SMS_PERMISSION_DENIED", "READ_SMS permission not granted.", null)
+                        return@setMethodCallHandler
+                    }
+                    // Run SMS cursor query + regex parsing on background thread so UI stays 60fps
+                    smsExecutor.execute {
+                        try {
+                            val items = scanBankSmsInbox(days)
+                            mainHandler.post { result.success(items) }
+                        } catch (e: Exception) {
+                            mainHandler.post { result.error("SMS_SCAN_FAILED", e.message, null) }
+                        }
+                    }
                 }
 
                 "isPostNotificationGranted" -> {
@@ -121,7 +180,7 @@ class MainActivity : FlutterActivity() {
                     ActivityCompat.requestPermissions(
                         this,
                         arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                        notifPermissionRequestCode
+                        notifPermCode
                     )
                 }
 
@@ -177,6 +236,59 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun scanBankSmsInbox(days: Int): List<Map<String, Any?>> {
+        val safeDays = days.coerceIn(1, 365)
+        val cutoffMillis = System.currentTimeMillis() - (safeDays * 86_400_000L)
+        val results = ArrayList<Map<String, Any?>>()
+        val seenUtrs = HashSet<String>()
+
+        val cursor = contentResolver.query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            arrayOf(
+                Telephony.Sms.ADDRESS,
+                Telephony.Sms.BODY,
+                Telephony.Sms.DATE
+            ),
+            "${Telephony.Sms.DATE} >= ?",
+            arrayOf(cutoffMillis.toString()),
+            "${Telephony.Sms.DATE} DESC"
+        ) ?: return results
+
+        cursor.use { c ->
+            val idxAddress = c.getColumnIndex(Telephony.Sms.ADDRESS)
+            val idxBody = c.getColumnIndex(Telephony.Sms.BODY)
+            val idxDate = c.getColumnIndex(Telephony.Sms.DATE)
+
+            while (c.moveToNext()) {
+                val sender = if (idxAddress >= 0) c.getString(idxAddress).orEmpty() else ""
+                val body = if (idxBody >= 0) c.getString(idxBody).orEmpty() else ""
+                val ts = if (idxDate >= 0) c.getLong(idxDate) else 0L
+
+                val parsed = UpiNotificationParser.parseSms(
+                    sender = sender,
+                    body = body,
+                    timestampMillis = ts
+                ) ?: continue
+
+                if (!parsed.utrRef.isNullOrBlank() && !seenUtrs.add(parsed.utrRef)) {
+                    continue
+                }
+
+                val map = HashMap<String, Any?>()
+                map["amount"] = parsed.amount
+                map["merchant"] = parsed.merchant
+                map["payee_vpa"] = parsed.payeeVpa
+                map["utr_ref"] = parsed.utrRef
+                map["tx_type"] = parsed.txType
+                map["source"] = "sms"
+                map["raw_note"] = "[${parsed.sourceApp}] ${parsed.rawNote}"
+                map["occurred_at"] = UpiNotificationListener.toIsoUtc(parsed.occurredAtMillis)
+                results.add(map)
+            }
+        }
+        return results
+    }
+
     private fun openAppDetailsSettings(result: MethodChannel.Result) {
         try {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -195,29 +307,49 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == smsPermissionRequestCode) {
-            val callback = pendingSmsResult
-            pendingSmsResult = null
-            if (callback != null) {
-                val granted = grantResults.isNotEmpty() &&
-                    grantResults[0] == PackageManager.PERMISSION_GRANTED
-                if (granted) {
-                    callback.success("granted")
-                } else {
-                    val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
-                        this,
-                        Manifest.permission.RECEIVE_SMS
-                    )
-                    callback.success(if (canAskAgain) "denied" else "permanently_denied")
+        when (requestCode) {
+            liveSmsPermCode -> {
+                val callback = pendingLiveSmsResult
+                pendingLiveSmsResult = null
+                if (callback != null) {
+                    val granted = grantResults.isNotEmpty() &&
+                        grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        callback.success("granted")
+                    } else {
+                        val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
+                            this,
+                            Manifest.permission.RECEIVE_SMS
+                        )
+                        callback.success(if (canAskAgain) "denied" else "permanently_denied")
+                    }
                 }
             }
-        } else if (requestCode == notifPermissionRequestCode) {
-            val callback = pendingNotifResult
-            pendingNotifResult = null
-            if (callback != null) {
-                val granted = grantResults.isNotEmpty() &&
-                    grantResults[0] == PackageManager.PERMISSION_GRANTED
-                callback.success(granted)
+            readSmsInboxPermCode -> {
+                val callback = pendingReadSmsResult
+                pendingReadSmsResult = null
+                if (callback != null) {
+                    val granted = grantResults.isNotEmpty() &&
+                        grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        callback.success("granted")
+                    } else {
+                        val canAskAgain = ActivityCompat.shouldShowRequestPermissionRationale(
+                            this,
+                            Manifest.permission.READ_SMS
+                        )
+                        callback.success(if (canAskAgain) "denied" else "permanently_denied")
+                    }
+                }
+            }
+            notifPermCode -> {
+                val callback = pendingNotifResult
+                pendingNotifResult = null
+                if (callback != null) {
+                    val granted = grantResults.isNotEmpty() &&
+                        grantResults[0] == PackageManager.PERMISSION_GRANTED
+                    callback.success(granted)
+                }
             }
         }
     }

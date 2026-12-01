@@ -1,5 +1,31 @@
 import 'package:flutter/material.dart';
 
+class CategoryBudgetAlert {
+  const CategoryBudgetAlert({
+    required this.category,
+    required this.monthlyLimit,
+    required this.spentThisMonth,
+    required this.usedPct,
+    required this.isExceeded,
+  });
+
+  final String category;
+  final double monthlyLimit;
+  final double spentThisMonth;
+  final int usedPct;
+  final bool isExceeded;
+
+  factory CategoryBudgetAlert.fromJson(Map<String, dynamic> json) {
+    return CategoryBudgetAlert(
+      category: (json['category'] as String?) ?? 'Other',
+      monthlyLimit: (json['monthly_limit'] as num?)?.toDouble() ?? 0,
+      spentThisMonth: (json['spent_this_month'] as num?)?.toDouble() ?? 0,
+      usedPct: (json['used_pct'] as num?)?.toInt() ?? 0,
+      isExceeded: (json['is_exceeded'] as bool?) ?? false,
+    );
+  }
+}
+
 class Expense {
   const Expense({
     this.id,
@@ -7,9 +33,13 @@ class Expense {
     required this.category,
     required this.merchant,
     required this.amount,
+    this.txType = 'expense',
+    this.paymentMode = 'upi',
+    this.note,
     this.payeeVpa,
     this.source = 'manual',
     this.utrRef,
+    this.budgetAlert,
   });
 
   final String? id;
@@ -17,9 +47,30 @@ class Expense {
   final String category;
   final String merchant;
   final double amount;
+  final String txType; // 'expense' | 'income' | 'moved'
+  final String paymentMode; // 'upi' | 'cash' | 'card' | 'bank'
+  final String? note;
   final String? payeeVpa;
   final String source;
   final String? utrRef;
+  final CategoryBudgetAlert? budgetAlert;
+
+  bool get isIncome => txType == 'income';
+  bool get isMoved => txType == 'moved';
+  bool get isExpense => txType == 'expense';
+
+  String get paymentModeLabel {
+    switch (paymentMode) {
+      case 'cash':
+        return 'Cash';
+      case 'card':
+        return 'Card';
+      case 'bank':
+        return 'Bank';
+      default:
+        return 'UPI';
+    }
+  }
 
   Expense copyWith({
     String? id,
@@ -27,9 +78,13 @@ class Expense {
     String? category,
     String? merchant,
     double? amount,
+    String? txType,
+    String? paymentMode,
+    String? note,
     String? payeeVpa,
     String? source,
     String? utrRef,
+    CategoryBudgetAlert? budgetAlert,
   }) {
     return Expense(
       id: id ?? this.id,
@@ -37,14 +92,19 @@ class Expense {
       category: category ?? this.category,
       merchant: merchant ?? this.merchant,
       amount: amount ?? this.amount,
+      txType: txType ?? this.txType,
+      paymentMode: paymentMode ?? this.paymentMode,
+      note: note ?? this.note,
       payeeVpa: payeeVpa ?? this.payeeVpa,
       source: source ?? this.source,
       utrRef: utrRef ?? this.utrRef,
+      budgetAlert: budgetAlert ?? this.budgetAlert,
     );
   }
 
   factory Expense.fromJson(Map<String, dynamic> json) {
     final rawDate = json['occurred_at'] as String?;
+    final rawAlert = json['budget_alert'] as Map<String, dynamic>?;
     return Expense(
       id: json['id'] as String?,
       date: rawDate != null
@@ -53,9 +113,14 @@ class Expense {
       category: (json['category'] as String?) ?? 'Other',
       merchant: (json['merchant'] as String?) ?? 'Unknown',
       amount: (json['amount'] as num).toDouble(),
+      txType: (json['tx_type'] as String?) ?? 'expense',
+      paymentMode: (json['payment_mode'] as String?) ?? 'upi',
+      note: json['note'] as String?,
       payeeVpa: json['payee_vpa'] as String?,
       source: (json['source'] as String?) ?? 'manual',
       utrRef: json['utr_ref'] as String?,
+      budgetAlert:
+          rawAlert != null ? CategoryBudgetAlert.fromJson(rawAlert) : null,
     );
   }
 }

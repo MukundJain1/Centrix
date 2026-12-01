@@ -12,10 +12,7 @@ import '../settings/app_settings.dart';
 import 'statement_models.dart';
 
 class StatementImportScreen extends StatefulWidget {
-  const StatementImportScreen({
-    super.key,
-    this.isOnboardingPrompt = false,
-  });
+  const StatementImportScreen({super.key, this.isOnboardingPrompt = false});
 
   final bool isOnboardingPrompt;
 
@@ -53,6 +50,7 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
     required String filename,
     String? password,
   }) async {
+    if (!mounted) return;
     setState(() => _parsing = true);
     try {
       final result = await ExpenseRepository.instance.previewBankStatement(
@@ -71,16 +69,25 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
 
       if (e.code == 'PDF_PASSWORD_REQUIRED' ||
           e.code == 'INVALID_PDF_PASSWORD') {
-        final entered = await _askPdfPassword(
-          wrongPassword: e.code == 'INVALID_PDF_PASSWORD',
+        final entered = await showModalBottomSheet<String>(
+          context: context,
+          backgroundColor: Colors.transparent,
+          isScrollControlled: true,
+          isDismissible: false,
+          enableDrag: false,
+          builder: (_) => _PdfPasswordSheet(
+            wrongPassword: e.code == 'INVALID_PDF_PASSWORD',
+          ),
         );
-        if (entered != null && entered.isNotEmpty && mounted) {
-          await _uploadForPreview(
-            bytes: bytes,
-            filename: filename,
-            password: entered,
-          );
-        }
+        if (!mounted || entered == null || entered.isEmpty) return;
+        // Let the closing bottom sheet route finish detaching before next request/snackbar.
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        if (!mounted) return;
+        await _uploadForPreview(
+          bytes: bytes,
+          filename: filename,
+          password: entered,
+        );
         return;
       }
 
@@ -92,211 +99,8 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
     }
   }
 
-  /// Keyboard-safe, responsive bottom sheet for entering a PDF password.
-  Future<String?> _askPdfPassword({bool wrongPassword = false}) async {
-    final controller = TextEditingController();
-    bool obscure = true;
-
-    final result = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      isDismissible: false,
-      enableDrag: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) {
-          final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
-          final hPad = MediaQuery.sizeOf(ctx).width < 360 ? 18.0 : 24.0;
-
-          return Padding(
-            padding: EdgeInsets.only(bottom: bottomInset),
-            child: Container(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(ctx).height * 0.88,
-              ),
-              decoration: BoxDecoration(
-                color: AppColors.background,
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(28)),
-                border: Border(
-                  top: BorderSide(
-                    color: AppColors.primaryAccent.withValues(alpha: 0.35),
-                    width: 1.2,
-                  ),
-                ),
-              ),
-              child: SafeArea(
-                top: false,
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: AppColors.sheetHandle,
-                            borderRadius: BorderRadius.circular(2),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Row(
-                        children: [
-                          Container(
-                            width: 42,
-                            height: 42,
-                            decoration: BoxDecoration(
-                              color: AppColors.primaryAccent
-                                  .withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Icon(
-                              Icons.lock_outline_rounded,
-                              color: AppColors.primaryAccent,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          const Expanded(
-                            child: Text(
-                              'Password-Protected PDF',
-                              style: TextStyle(
-                                color: AppColors.textPrimary,
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        wrongPassword
-                            ? 'That password did not unlock the PDF. Please check and try again.'
-                            : 'Enter the password to unlock this statement (for example, your Customer ID or Name + DOB).',
-                        style: TextStyle(
-                          color: wrongPassword
-                              ? AppColors.danger
-                              : AppColors.textMuted,
-                          fontSize: 13,
-                          height: 1.4,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      TextField(
-                        controller: controller,
-                        obscureText: obscure,
-                        autofocus: true,
-                        textInputAction: TextInputAction.done,
-                        onSubmitted: (val) {
-                          if (val.trim().isNotEmpty) {
-                            Navigator.pop(ctx, val.trim());
-                          }
-                        },
-                        style: const TextStyle(color: AppColors.textPrimary),
-                        decoration: InputDecoration(
-                          hintText: 'Enter PDF password',
-                          hintStyle:
-                              const TextStyle(color: AppColors.textMuted),
-                          filled: true,
-                          fillColor: AppColors.inputSurface,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 14,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(14),
-                            borderSide: BorderSide.none,
-                          ),
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              obscure
-                                  ? Icons.visibility_outlined
-                                  : Icons.visibility_off_outlined,
-                              color: AppColors.textMuted,
-                            ),
-                            onPressed: () =>
-                                setSheetState(() => obscure = !obscure),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Used once in memory to unlock your file and never saved.',
-                        style: TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: 48,
-                              child: OutlinedButton(
-                                onPressed: () => Navigator.pop(ctx),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: AppColors.textMuted,
-                                  side: BorderSide(
-                                    color:
-                                        Colors.white.withValues(alpha: 0.14),
-                                  ),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                ),
-                                child: const Text('Cancel'),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            flex: 2,
-                            child: SizedBox(
-                              height: 48,
-                              child: ElevatedButton(
-                                onPressed: () {
-                                  final v = controller.text.trim();
-                                  if (v.isNotEmpty) {
-                                    Navigator.pop(ctx, v);
-                                  }
-                                },
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: AppColors.primaryAccent,
-                                  foregroundColor: AppColors.background,
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                ),
-                                child: const Text(
-                                  'Unlock & Scan',
-                                  style: TextStyle(fontWeight: FontWeight.bold),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-
-    controller.dispose();
-    return result;
-  }
-
   Future<void> _editRowCategory(StatementRowPreview row) async {
-    final categories = [...ExpenseCategories.all, ExpenseCategories.other];
+    final categories = ExpenseCategories.allWithOther;
     var picked = row.category;
     var remember = row.rememberCategory;
 
@@ -396,8 +200,9 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
                           borderRadius: BorderRadius.circular(14),
                         ),
                         child: SwitchListTile(
-                          contentPadding:
-                              const EdgeInsets.symmetric(horizontal: 14),
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                          ),
                           activeThumbColor: AppColors.background,
                           activeTrackColor: AppColors.primaryAccent,
                           title: Text(
@@ -467,8 +272,9 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
 
     setState(() => _saving = true);
     try {
-      final result =
-          await ExpenseRepository.instance.confirmBankStatement(chosen);
+      final result = await ExpenseRepository.instance.confirmBankStatement(
+        chosen,
+      );
       if (!mounted) return;
       setState(() => _saving = false);
 
@@ -603,16 +409,15 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
                                 ),
                               )
                             : const Icon(Icons.folder_open_rounded),
-                        label: Flexible(
-                          child: Text(
-                            _parsing
-                                ? 'Reading & Categorizing...'
-                                : 'Choose Statement (PDF / CSV / XLSX)',
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.bold,
-                            ),
+                        label: Text(
+                          _parsing
+                              ? 'Reading & Categorizing...'
+                              : 'Choose Statement (PDF / CSV / XLSX)',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.bold,
                           ),
                         ),
                         style: ElevatedButton.styleFrom(
@@ -681,22 +486,19 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
                     _SecurityGuaranteeRow(
                       icon: Icons.delete_sweep_outlined,
                       title: 'Original file is never stored',
-                      body:
-                          'Your PDF/Excel is read in memory to extract debits and immediately discarded—nothing is saved on our servers.',
+                      body: 'Your PDF/Excel is read in memory to extract debits and immediately discarded—nothing is saved on our servers.',
                     ),
                     SizedBox(height: 12),
                     _SecurityGuaranteeRow(
                       icon: Icons.filter_alt_outlined,
                       title: 'Debits only — balances ignored',
-                      body:
-                          'Account numbers, closing balances, and salary credits are skipped. Only expense dates, payees, and amounts are extracted.',
+                      body: 'Account numbers, closing balances, and salary credits are skipped. Only expense dates, payees, and amounts are extracted.',
                     ),
                     SizedBox(height: 12),
                     _SecurityGuaranteeRow(
                       icon: Icons.fact_check_outlined,
                       title: 'Review every row before saving',
-                      body:
-                          'Duplicate UPI spends already caught by notifications are auto-unchecked, and you approve every single entry first.',
+                      body: 'Duplicate UPI spends already caught by notifications are auto-unchecked, and you approve every single entry first.',
                     ),
                   ],
                 ),
@@ -712,8 +514,10 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
     final s = AppSettings.instance;
     final hPad = MediaQuery.sizeOf(context).width < 360 ? 14.0 : 18.0;
     final selectedRows = preview.rows.where((r) => r.selected).toList();
-    final selectedTotal =
-        selectedRows.fold<double>(0, (sum, r) => sum + r.amount);
+    final selectedTotal = selectedRows.fold<double>(
+      0,
+      (sum, r) => sum + r.amount,
+    );
 
     return Align(
       alignment: Alignment.topCenter,
@@ -854,7 +658,9 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
                                         vertical: 3,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: meta.color.withValues(alpha: 0.16),
+                                        color: meta.color.withValues(
+                                          alpha: 0.16,
+                                        ),
                                         borderRadius: BorderRadius.circular(10),
                                       ),
                                       child: Row(
@@ -891,8 +697,9 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
                                         vertical: 2,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: AppColors.warning
-                                            .withValues(alpha: 0.15),
+                                        color: AppColors.warning.withValues(
+                                          alpha: 0.15,
+                                        ),
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: const Text(
@@ -929,17 +736,16 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
               decoration: BoxDecoration(
                 color: AppColors.inputSurface,
                 border: Border(
-                  top: BorderSide(
-                    color: Colors.white.withValues(alpha: 0.06),
-                  ),
+                  top: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
                 ),
               ),
               child: SizedBox(
                 width: double.infinity,
                 height: 52,
                 child: ElevatedButton(
-                  onPressed:
-                      (_saving || selectedRows.isEmpty) ? null : _confirmImport,
+                  onPressed: (_saving || selectedRows.isEmpty)
+                      ? null
+                      : _confirmImport,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppColors.primaryAccent,
                     foregroundColor: AppColors.background,
@@ -968,6 +774,209 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Owns its own [TextEditingController] lifecycle so it is disposed only after
+/// the modal bottom sheet route finishes its closing transition.
+class _PdfPasswordSheet extends StatefulWidget {
+  const _PdfPasswordSheet({required this.wrongPassword});
+
+  final bool wrongPassword;
+
+  @override
+  State<_PdfPasswordSheet> createState() => _PdfPasswordSheetState();
+}
+
+class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
+  final _controller = TextEditingController();
+  bool _obscure = true;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final v = _controller.text.trim();
+    if (v.isEmpty) return;
+    FocusScope.of(context).unfocus();
+    Navigator.pop(context, v);
+  }
+
+  void _cancel() {
+    FocusScope.of(context).unfocus();
+    Navigator.pop(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final hPad = MediaQuery.sizeOf(context).width < 360 ? 18.0 : 24.0;
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: Container(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.88,
+        ),
+        decoration: BoxDecoration(
+          color: AppColors.background,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          border: Border(
+            top: BorderSide(
+              color: AppColors.primaryAccent.withValues(alpha: 0.35),
+              width: 1.2,
+            ),
+          ),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: AppColors.sheetHandle,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: AppColors.primaryAccent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(
+                        Icons.lock_outline_rounded,
+                        color: AppColors.primaryAccent,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Text(
+                        'Password-Protected PDF',
+                        style: TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  widget.wrongPassword
+                      ? 'That password did not unlock the PDF. Please check and try again.'
+                      : 'Enter the password to unlock this statement (for example, your Customer ID or Name + DOB).',
+                  style: TextStyle(
+                    color: widget.wrongPassword
+                        ? AppColors.danger
+                        : AppColors.textMuted,
+                    fontSize: 13,
+                    height: 1.4,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                TextField(
+                  controller: _controller,
+                  obscureText: _obscure,
+                  autofocus: true,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => _submit(),
+                  style: const TextStyle(color: AppColors.textPrimary),
+                  decoration: InputDecoration(
+                    hintText: 'Enter PDF password',
+                    hintStyle: const TextStyle(color: AppColors.textMuted),
+                    filled: true,
+                    fillColor: AppColors.inputSurface,
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(14),
+                      borderSide: BorderSide.none,
+                    ),
+                    suffixIcon: IconButton(
+                      icon: Icon(
+                        _obscure
+                            ? Icons.visibility_outlined
+                            : Icons.visibility_off_outlined,
+                        color: AppColors.textMuted,
+                      ),
+                      onPressed: () => setState(() => _obscure = !_obscure),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Used once in memory to unlock your file and never saved.',
+                  style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+                ),
+                const SizedBox(height: 18),
+                Row(
+                  children: [
+                    Expanded(
+                      child: SizedBox(
+                        height: 48,
+                        child: OutlinedButton(
+                          onPressed: _cancel,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.textMuted,
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.14),
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: const Text('Cancel'),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      flex: 2,
+                      child: SizedBox(
+                        height: 48,
+                        child: ElevatedButton(
+                          onPressed: _submit,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.primaryAccent,
+                            foregroundColor: AppColors.background,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: const Text(
+                            'Unlock & Scan',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

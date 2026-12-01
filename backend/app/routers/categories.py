@@ -8,7 +8,7 @@ from ..categorizer import BUILTIN_CATEGORIES
 from ..db import get_session
 from ..deps import current_user
 from ..errors import ApiError
-from ..models import CustomCategory, MerchantRule, Transaction, User
+from ..models import CategoryBudget, CustomCategory, MerchantRule, Transaction, User
 from ..schemas import CategoryItemOut, CustomCategoryIn, CustomCategoryUpdateIn
 
 router = APIRouter(prefix="/v1/categories", tags=["categories"])
@@ -98,7 +98,6 @@ async def _ensure_unique_category_name(
 
     overridden_builtins = {r.builtin_key for r in rows if r.builtin_key}
 
-    # Check un-overridden built-ins
     for b_key in _BUILTIN_BY_KEY:
         if b_key in overridden_builtins:
             continue
@@ -107,7 +106,6 @@ async def _ensure_unique_category_name(
         if b_key.lower() == lower:
             raise ApiError(409, "DUPLICATE_CATEGORY", f"'{candidate_name}' already exists.")
 
-    # Check all rows in custom_categories (both overrides and custom)
     for r in rows:
         if exclude_row_id and r.id == exclude_row_id:
             continue
@@ -136,6 +134,14 @@ async def _cascade_category_rename(
         .where(
             MerchantRule.user_id == user_id,
             MerchantRule.category == old_name,
+        )
+        .values(category=new_name)
+    )
+    await session.execute(
+        update(CategoryBudget)
+        .where(
+            CategoryBudget.user_id == user_id,
+            CategoryBudget.category == old_name,
         )
         .values(category=new_name)
     )
@@ -397,6 +403,12 @@ async def delete_custom_category(
         delete(MerchantRule).where(
             MerchantRule.user_id == user.id,
             MerchantRule.category == cat_name,
+        )
+    )
+    await session.execute(
+        delete(CategoryBudget).where(
+            CategoryBudget.user_id == user.id,
+            CategoryBudget.category == cat_name,
         )
     )
     await session.delete(row)

@@ -6,6 +6,7 @@ class StatementRowPreview {
     required this.merchant,
     required this.payeeVpa,
     required this.utrRef,
+    required this.txType,
     required this.suggestedCategory,
     required this.isDuplicate,
     required this.rawNarration,
@@ -20,6 +21,7 @@ class StatementRowPreview {
   final String merchant;
   final String? payeeVpa;
   final String? utrRef;
+  String txType; // 'expense' | 'income' | 'moved'
   final String suggestedCategory;
   final bool isDuplicate;
   final String rawNarration;
@@ -35,9 +37,10 @@ class StatementRowPreview {
       rowIndex: (json['row_index'] as num?)?.toInt() ?? 0,
       occurredDate: (json['occurred_date'] as String?) ?? '',
       amount: (json['amount'] as num).toDouble(),
-      merchant: (json['merchant'] as String?) ?? 'Bank Debit',
+      merchant: (json['merchant'] as String?) ?? 'Bank Entry',
       payeeVpa: json['payee_vpa'] as String?,
       utrRef: json['utr_ref'] as String?,
+      txType: (json['tx_type'] as String?) ?? 'expense',
       suggestedCategory: cat,
       isDuplicate: isDup,
       rawNarration: (json['raw_narration'] as String?) ?? '',
@@ -52,6 +55,7 @@ class StatementRowPreview {
         'merchant': merchant,
         'payee_vpa': payeeVpa,
         'utr_ref': utrRef,
+        'tx_type': txType,
         'category': category,
         'raw_narration': rawNarration,
         'remember_category': rememberCategory,

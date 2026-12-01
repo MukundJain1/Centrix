@@ -1,4 +1,5 @@
 import calendar
+import re
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Sequence
@@ -10,6 +11,7 @@ from sqlalchemy import ColumnElement, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..categorizer import (
+    classify_income_label,
     classify_payee,
     get_user_category_flags,
     get_user_category_state,
@@ -20,12 +22,15 @@ from ..categorizer import (
 from ..db import get_session
 from ..deps import current_user
 from ..errors import ApiError
-from ..models import Transaction, User, UserProfile
+from ..models import CategoryBudget, Transaction, User, UserProfile
 from ..schemas import (
+    BatchImportOut,
     BucketPointOut,
+    CategoryAlertTriggeredOut,
     CategorySummaryOut,
     MerchantRecategorizeIn,
     MerchantRecategorizeOut,
+    PassbookOut,
     RankedSpendOut,
     SourceBreakdownOut,
     StatementConfirmIn,
@@ -54,19 +59,99 @@ _SOURCE_LABELS = {
     "statement": "Statement Import",
     "manual": "Manual Entry",
 }
+_INCOME_CATEGORIES = {
+    "Salary",
+    "Refund",
+    "Cashback & Interest",
+    "Payback & Family",
+}
+_CREDIT_HINT_KEYWORDS = (
+    "credited",
+    "salary",
+    "received",
+    "deposited",
+    "refund",
+    "cashback",
+    "reversal",
+    "bank credit",
+)
+_BALANCE_ONLY_PHRASES = (
+    "balance as on",
+    "balance in a/c",
+    "balance in your a/c",
+    "a/c balance is",
+    "account balance is",
+    "your balance is",
+    "closing balance",
+    "opening balance",
+    "eod balance",
+    "minimum balance",
+    "min balance",
+    "low balance",
+)
+_ACTIVE_TX_VERBS_RE = re.compile(
+    r"(?:debited|credited|paid|sent|received|withdrawn|spent|refunded|refund|cashback|salary|deposited|purchase|transferred|trf)",
+    re.IGNORECASE,
+)
 
 
-def _to_tx_out(tx: Transaction) -> TransactionOut:
+def _is_balance_only_note(merchant: str, raw_note: str | None) -> bool:
+    text = f"{merchant} {raw_note or ''}".lower()
+    if any(p in text for p in _BALANCE_ONLY_PHRASES):
+        return True
+    primary = re.split(
+        r"(?:avl\s*bal|available\s*bal|clear\s*bal|ledger\s*bal|closing\s*bal)",
+        text,
+    )[0]
+    if raw_note and ("bal" in text or "balance" in text) and not _ACTIVE_TX_VERBS_RE.search(primary):
+        return True
+    return False
+
+
+def _infer_payment_mode(source: str, explicit_mode: str | None) -> str:
+    if explicit_mode in {"upi", "cash", "card", "bank"}:
+        return explicit_mode
+    src = source.strip().lower()
+    if src in {"upi_notification", "notification"}:
+        return "upi"
+    if src in {"sms", "statement"}:
+        return "bank"
+    return "upi"
+
+
+def _to_tx_out(
+    tx: Transaction,
+    budget_alert: CategoryAlertTriggeredOut | None = None,
+) -> TransactionOut:
     return TransactionOut(
         id=str(tx.id),
         amount=float(tx.amount),
         merchant=tx.merchant,
         payee_vpa=tx.payee_vpa,
         category=tx.category,
+        tx_type=tx.tx_type or "expense",
+        payment_mode=tx.payment_mode or "upi",
+        note=tx.note,
         source=tx.source,
         utr_ref=tx.utr_ref,
         occurred_at=tx.occurred_at,
+        budget_alert=budget_alert,
     )
+
+
+def _is_personal_expense(tx: Transaction, cat_flags: dict[str, bool]) -> bool:
+    if (tx.tx_type or "expense") != "expense":
+        return False
+    return cat_flags.get(tx.category, True)
+
+
+def _is_moved_or_transfer(tx: Transaction, cat_flags: dict[str, bool]) -> bool:
+    t_type = tx.tx_type or "expense"
+    if t_type == "moved":
+        return True
+    if t_type == "expense" and not cat_flags.get(tx.category, True):
+        return True
+    return False
 
 
 def _build_timeline_buckets(
@@ -83,6 +168,43 @@ def _build_timeline_buckets(
     today = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
 
     buckets: list[tuple[datetime, datetime, str]] = []
+
+    if mode == "this_week":
+        week_start = today - timedelta(days=today.weekday())
+        for i in range(7):
+            s = week_start + timedelta(days=i)
+            buckets.append((s, s + timedelta(days=1), _WEEKDAYS[s.weekday()]))
+        return (
+            buckets,
+            {
+                "window_label": "This Week",
+                "unit": "day",
+                "current_label": "Today",
+                "previous_label": "yesterday",
+            },
+            7,
+        )
+
+    if mode == "this_month":
+        return _build_timeline_buckets(
+            mode="month",
+            granularity=granularity,
+            year=today.year,
+            month=today.month,
+            tz_offset_minutes=tz_offset_minutes,
+            earliest_local_dt=earliest_local_dt,
+        )
+
+    if mode == "last_month":
+        prev_anchor = today.replace(day=1) - timedelta(days=1)
+        return _build_timeline_buckets(
+            mode="month",
+            granularity=granularity,
+            year=prev_anchor.year,
+            month=prev_anchor.month,
+            tz_offset_minutes=tz_offset_minutes,
+            earliest_local_dt=earliest_local_dt,
+        )
 
     if mode == "month":
         target_year = year or today.year
@@ -235,6 +357,163 @@ def _rank_items(
     return out
 
 
+async def _evaluate_category_budget_alert(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    category: str,
+    occurred_utc: datetime,
+) -> CategoryAlertTriggeredOut | None:
+    budget = await session.scalar(
+        select(CategoryBudget).where(
+            CategoryBudget.user_id == user_id,
+            CategoryBudget.category == category,
+        )
+    )
+    if budget is None:
+        return None
+
+    tz_ist = timezone(timedelta(minutes=330))
+    local_dt = as_utc(occurred_utc).astimezone(tz_ist)
+    month_start = local_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    next_y = month_start.year + (1 if month_start.month == 12 else 0)
+    next_m = 1 if month_start.month == 12 else month_start.month + 1
+    month_end = month_start.replace(year=next_y, month=next_m, day=1)
+
+    rows = (
+        await session.scalars(
+            select(Transaction).where(
+                Transaction.user_id == user_id,
+                Transaction.category == category,
+                Transaction.tx_type == "expense",
+                Transaction.occurred_at >= month_start.astimezone(timezone.utc),
+                Transaction.occurred_at < month_end.astimezone(timezone.utc),
+            )
+        )
+    ).all()
+
+    spent = round(sum(float(r.amount) for r in rows), 2)
+    limit_val = float(budget.monthly_limit)
+    if limit_val <= 0:
+        return None
+
+    used_pct = round((spent / limit_val) * 100)
+    if used_pct < budget.alert_pct:
+        return None
+
+    return CategoryAlertTriggeredOut(
+        category=category,
+        monthly_limit=limit_val,
+        spent_this_month=spent,
+        used_pct=used_pct,
+        is_exceeded=spent > limit_val,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Passbook Endpoint
+# ---------------------------------------------------------------------------
+
+
+@router.get("/passbook", response_model=PassbookOut)
+async def get_passbook(
+    flow: str = Query(default="all", pattern="^(all|expense|income|moved)$"),
+    timeline: str = Query(
+        default="this_month",
+        pattern="^(this_week|this_month|last_month|month|year|all)$",
+    ),
+    year: int | None = Query(default=None, ge=2000, le=2100),
+    month: int | None = Query(default=None, ge=1, le=12),
+    payment_mode: str | None = Query(default=None, pattern="^(upi|cash|card|bank)$"),
+    q: str | None = Query(default=None, max_length=80),
+    tz_offset_minutes: int = Query(default=330, ge=-720, le=840),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    cat_flags = await get_user_category_flags(session, user.id)
+    offset_mins = max(-720, min(840, tz_offset_minutes))
+    tz = timezone(timedelta(minutes=offset_mins))
+
+    all_user_rows = (
+        await session.scalars(
+            select(Transaction)
+            .where(Transaction.user_id == user.id)
+            .order_by(Transaction.occurred_at.desc())
+        )
+    ).all()
+
+    earliest_dt = (
+        as_utc(all_user_rows[-1].occurred_at).astimezone(tz)
+        if all_user_rows
+        else None
+    )
+
+    buckets, meta, _ = _build_timeline_buckets(
+        mode=timeline,
+        granularity="weekly",
+        year=year,
+        month=month,
+        tz_offset_minutes=tz_offset_minutes,
+        earliest_local_dt=earliest_dt,
+    )
+    win_start_utc = buckets[0][0].astimezone(timezone.utc)
+    win_end_utc = buckets[-1][1].astimezone(timezone.utc)
+
+    in_window = [
+        r
+        for r in all_user_rows
+        if win_start_utc <= as_utc(r.occurred_at) < win_end_utc
+    ]
+
+    if payment_mode:
+        in_window = [
+            r for r in in_window if (r.payment_mode or "upi") == payment_mode
+        ]
+
+    search = (q or "").strip().lower()
+    if search:
+        in_window = [
+            r
+            for r in in_window
+            if search in r.merchant.lower()
+            or search in r.category.lower()
+            or (r.note and search in r.note.lower())
+            or (r.payee_vpa and search in r.payee_vpa.lower())
+        ]
+
+    spending_total = 0.0
+    income_total = 0.0
+    moved_total = 0.0
+    filtered_rows: list[Transaction] = []
+
+    for r in in_window:
+        t_type = r.tx_type or "expense"
+        amt = float(r.amount)
+
+        if t_type == "income":
+            income_total += amt
+            matches_flow = flow in {"all", "income"}
+        elif _is_moved_or_transfer(r, cat_flags):
+            moved_total += amt
+            matches_flow = flow in {"all", "moved"}
+        else:
+            spending_total += amt
+            matches_flow = flow in {"all", "expense"}
+
+        if matches_flow:
+            filtered_rows.append(r)
+
+    return PassbookOut(
+        window_label=meta["window_label"],
+        flow=flow,
+        spending_total=round(spending_total, 2),
+        income_total=round(income_total, 2),
+        moved_total=round(moved_total, 2),
+        net_flow=round(income_total - spending_total, 2),
+        total_count=len(filtered_rows),
+        transactions=[_to_tx_out(r) for r in filtered_rows],
+    )
+
+
 # ---------------------------------------------------------------------------
 # Bank Statement Import (Preview + Confirm)
 # ---------------------------------------------------------------------------
@@ -262,7 +541,7 @@ async def preview_bank_statement(
         raise ApiError(
             422,
             "NO_DEBITS_FOUND",
-            "No debit transactions were found in this file. Make sure it is a bank account statement.",
+            "No transactions were found in this file. Make sure it is a bank account statement.",
         )
 
     cat_flags, builtin_map = await get_user_category_state(session, user.id)
@@ -283,6 +562,15 @@ async def preview_bank_statement(
             as_utc(t.occurred_at).astimezone(tz).date(),
             Decimal(str(t.amount)).quantize(Decimal("0.01")),
             t.normalized_payee,
+            t.tx_type or "expense",
+        )
+        for t in existing
+    }
+    existing_amount_date_type = {
+        (
+            as_utc(t.occurred_at).astimezone(tz).date(),
+            Decimal(str(t.amount)).quantize(Decimal("0.01")),
+            t.tx_type or "expense",
         )
         for t in existing
     }
@@ -293,28 +581,34 @@ async def preview_bank_statement(
     total_new_amount = Decimal("0.00")
 
     for idx, row in enumerate(parsed_rows):
-        cat, norm_payee, norm_vpa = await classify_payee(
+        cat, norm_payee, norm_vpa, resolved_tx_type = await classify_payee(
             session,
             user.id,
             row.merchant,
             row.payee_vpa,
             allowed_categories=allowed_cats,
             builtin_name_map=builtin_map,
+            tx_type=row.tx_type,
+            raw_note=row.raw_narration,
         )
-        fp = (row.occurred_date, row.amount, norm_payee)
+        fp = (row.occurred_date, row.amount, norm_payee, resolved_tx_type)
+        amt_date_fp = (row.occurred_date, row.amount, resolved_tx_type)
         is_dup = bool(
             (row.utr_ref and row.utr_ref in existing_utrs)
             or (fp in existing_fingerprints)
+            or (amt_date_fp in existing_amount_date_type)
         )
 
         if is_dup:
             dup_count += 1
         else:
             new_count += 1
-            total_new_amount += row.amount
+            if resolved_tx_type == "expense":
+                total_new_amount += row.amount
             if row.utr_ref:
                 existing_utrs.add(row.utr_ref)
             existing_fingerprints.add(fp)
+            existing_amount_date_type.add(amt_date_fp)
 
         preview_rows.append(
             StatementRowPreviewOut(
@@ -324,6 +618,7 @@ async def preview_bank_statement(
                 merchant=row.merchant,
                 payee_vpa=norm_vpa,
                 utr_ref=row.utr_ref,
+                tx_type=resolved_tx_type,
                 suggested_category=cat,
                 is_duplicate=is_dup,
                 raw_narration=row.raw_narration,
@@ -356,7 +651,7 @@ async def confirm_bank_statement_import(
         )
 
     cat_flags, builtin_map = await get_user_category_state(session, user.id)
-    allowed_cats = set(cat_flags.keys())
+    allowed_cats = set(cat_flags.keys()) | _INCOME_CATEGORIES
     fallback_other = builtin_map.get("Other", "Other")
 
     existing = (
@@ -374,6 +669,15 @@ async def confirm_bank_statement_import(
             as_utc(t.occurred_at).astimezone(tz).date(),
             Decimal(str(t.amount)).quantize(Decimal("0.01")),
             t.normalized_payee,
+            t.tx_type or "expense",
+        )
+        for t in existing
+    }
+    existing_amount_date_type = {
+        (
+            as_utc(t.occurred_at).astimezone(tz).date(),
+            Decimal(str(t.amount)).quantize(Decimal("0.01")),
+            t.tx_type or "expense",
         )
         for t in existing
     }
@@ -392,13 +696,26 @@ async def confirm_bank_statement_import(
         norm_payee = normalize_payee(row.merchant)
         norm_vpa = normalize_vpa(row.payee_vpa)
         clean_utr = row.utr_ref.strip() if row.utr_ref and row.utr_ref.strip() else None
+        row_type = row.tx_type
 
-        fp = (tx_date, amt, norm_payee)
-        if (clean_utr and clean_utr in existing_utrs) or (fp in existing_fingerprints):
+        fp = (tx_date, amt, norm_payee, row_type)
+        amt_date_fp = (tx_date, amt, row_type)
+        if (
+            (clean_utr and clean_utr in existing_utrs)
+            or (fp in existing_fingerprints)
+            or (amt_date_fp in existing_amount_date_type)
+        ):
             skipped_duplicates += 1
             continue
 
-        category = row.category if row.category in allowed_cats else fallback_other
+        if row.category in allowed_cats:
+            category = row.category
+        elif row_type == "income":
+            category = classify_income_label(f"{norm_payee} {(row.raw_narration or '').lower()}")
+        elif row_type == "moved":
+            category = builtin_map.get("Friends & Family", "Friends & Family")
+        else:
+            category = fallback_other
 
         local_dt = datetime(
             tx_date.year, tx_date.month, tx_date.day, 12, 0, 0, tzinfo=tz
@@ -412,6 +729,8 @@ async def confirm_bank_statement_import(
             normalized_payee=norm_payee,
             payee_vpa=norm_vpa,
             category=category,
+            tx_type=row_type,
+            payment_mode="bank",
             source="statement",
             utr_ref=clean_utr,
             raw_note=row.raw_narration,
@@ -419,21 +738,23 @@ async def confirm_bank_statement_import(
         )
         session.add(tx)
 
-        if row.remember_category and category != fallback_other:
+        if row.remember_category and row_type == "expense" and category != fallback_other:
             await save_merchant_rule(
                 session,
                 user.id,
                 norm_payee,
                 norm_vpa,
                 category,
-                allowed_categories=allowed_cats,
+                allowed_categories=set(cat_flags.keys()),
             )
 
         if clean_utr:
             existing_utrs.add(clean_utr)
         existing_fingerprints.add(fp)
+        existing_amount_date_type.add(amt_date_fp)
         imported_count += 1
-        total_imported += amt
+        if row_type == "expense":
+            total_imported += amt
 
     await session.commit()
 
@@ -451,7 +772,10 @@ async def confirm_bank_statement_import(
 
 @router.get("/summary", response_model=SummaryOut)
 async def get_spending_summary(
-    mode: str = Query(default="recent", pattern="^(recent|month|year|all)$"),
+    mode: str = Query(
+        default="recent",
+        pattern="^(recent|this_week|this_month|last_month|month|year|all)$",
+    ),
     granularity: str = Query(default="weekly", pattern="^(daily|weekly|monthly)$"),
     year: int | None = Query(default=None, ge=2000, le=2100),
     month: int | None = Query(default=None, ge=1, le=12),
@@ -494,12 +818,8 @@ async def get_spending_summary(
         if win_start_utc <= as_utc(r.occurred_at) < win_end_utc
     ]
 
-    expense_rows = [
-        r for r in in_window if cat_flags.get(r.category, True)
-    ]
-    non_expense_rows = [
-        r for r in in_window if not cat_flags.get(r.category, True)
-    ]
+    expense_rows = [r for r in in_window if _is_personal_expense(r, cat_flags)]
+    non_expense_rows = [r for r in in_window if _is_moved_or_transfer(r, cat_flags)]
 
     profile = await session.scalar(
         select(UserProfile).where(UserProfile.user_id == user.id)
@@ -616,7 +936,10 @@ async def get_spending_summary(
 @router.get("/summary/category/{category}", response_model=CategorySummaryOut)
 async def get_category_summary(
     category: str,
-    mode: str = Query(default="recent", pattern="^(recent|month|year|all)$"),
+    mode: str = Query(
+        default="recent",
+        pattern="^(recent|this_week|this_month|last_month|month|year|all)$",
+    ),
     granularity: str = Query(default="weekly", pattern="^(daily|weekly|monthly)$"),
     year: int | None = Query(default=None, ge=2000, le=2100),
     month: int | None = Query(default=None, ge=1, le=12),
@@ -661,17 +984,18 @@ async def get_category_summary(
         if win_start_utc <= as_utc(r.occurred_at) < win_end_utc
     ]
 
-    # Compare share against expenses if this is an expense category,
-    # or against total non-expense transfers if this is a transfer category.
-    peer_total = round(
-        sum(
-            float(r.amount)
-            for r in in_window
-            if cat_flags.get(r.category, True) == is_expense_cat
-        ),
-        2,
+    peer_rows = (
+        [r for r in in_window if _is_personal_expense(r, cat_flags)]
+        if is_expense_cat
+        else [r for r in in_window if _is_moved_or_transfer(r, cat_flags)]
     )
-    cat_rows = [r for r in in_window if r.category == category]
+    peer_total = round(sum(float(r.amount) for r in peer_rows), 2)
+
+    cat_rows = [
+        r
+        for r in in_window
+        if r.category == category and (r.tx_type or "expense") != "income"
+    ]
     cat_total = round(sum(float(r.amount) for r in cat_rows), 2)
 
     bucket_amounts = [0.0] * len(buckets)
@@ -724,7 +1048,7 @@ async def get_category_summary(
 
 
 # ---------------------------------------------------------------------------
-# Standard Transaction CRUD, Merchant Bulk Recategorize & Category Bulk Clear
+# Standard Transaction CRUD, Batch SMS Import & Date-Range Delete
 # ---------------------------------------------------------------------------
 
 
@@ -741,6 +1065,94 @@ async def list_transactions(
         )
     ).all()
     return [_to_tx_out(r) for r in rows]
+
+
+@router.post("/batch", response_model=BatchImportOut, status_code=201)
+async def create_transactions_batch(
+    items: list[TransactionIn],
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    if not items:
+        return BatchImportOut(imported_count=0, skipped_duplicates=0)
+
+    cat_flags, builtin_map = await get_user_category_state(session, user.id)
+    allowed_cats = set(cat_flags.keys()) | _INCOME_CATEGORIES
+
+    existing = (
+        await session.scalars(
+            select(Transaction).where(Transaction.user_id == user.id)
+        )
+    ).all()
+
+    existing_utrs = {t.utr_ref for t in existing if t.utr_ref}
+    existing_fps = {
+        (
+            as_utc(t.occurred_at).date(),
+            Decimal(str(t.amount)).quantize(Decimal("0.01")),
+            t.tx_type or "expense",
+        )
+        for t in existing
+    }
+
+    imported = 0
+    skipped = 0
+
+    for body in items:
+        if _is_balance_only_note(body.merchant, body.raw_note):
+            skipped += 1
+            continue
+
+        occurred = as_utc(body.occurred_at) if body.occurred_at else utcnow()
+        clean_utr = body.utr_ref.strip() if body.utr_ref and body.utr_ref.strip() else None
+        amt = body.amount.quantize(Decimal("0.01"))
+
+        inferred_type = body.tx_type
+        hint = f"{body.merchant} {body.raw_note or ''} {body.note or ''}".lower()
+        if inferred_type == "expense" and any(k in hint for k in _CREDIT_HINT_KEYWORDS):
+            inferred_type = "income"
+
+        auto_cat, norm_payee, norm_vpa, resolved_type = await classify_payee(
+            session,
+            user.id,
+            body.merchant,
+            body.payee_vpa,
+            allowed_categories=set(cat_flags.keys()),
+            builtin_name_map=builtin_map,
+            tx_type=inferred_type,
+            raw_note=body.raw_note or body.note,
+        )
+
+        fp = (occurred.date(), amt, resolved_type)
+        if (clean_utr and clean_utr in existing_utrs) or (fp in existing_fps):
+            skipped += 1
+            continue
+
+        final_cat = body.category if body.category in allowed_cats else auto_cat
+        session.add(
+            Transaction(
+                user_id=user.id,
+                amount=amt,
+                merchant=body.merchant.strip(),
+                normalized_payee=norm_payee,
+                payee_vpa=norm_vpa,
+                category=final_cat,
+                tx_type=resolved_type,
+                payment_mode=_infer_payment_mode(body.source, body.payment_mode),
+                note=body.note.strip() if body.note and body.note.strip() else None,
+                source=body.source.strip() or "sms",
+                utr_ref=clean_utr,
+                raw_note=body.raw_note,
+                occurred_at=occurred,
+            )
+        )
+        if clean_utr:
+            existing_utrs.add(clean_utr)
+        existing_fps.add(fp)
+        imported += 1
+
+    await session.commit()
+    return BatchImportOut(imported_count=imported, skipped_duplicates=skipped)
 
 
 @router.post("", response_model=TransactionOut, status_code=201)
@@ -762,25 +1174,32 @@ async def create_transaction(
         if existing_utr is not None:
             return _to_tx_out(existing_utr)
 
-    cat_flags, builtin_map = await get_user_category_state(session, user.id)
-    allowed_cats = set(cat_flags.keys())
+    inferred_type = body.tx_type
+    searchable_hint = f"{body.merchant} {body.raw_note or ''} {body.note or ''}".lower()
+    if inferred_type == "expense" and any(k in searchable_hint for k in _CREDIT_HINT_KEYWORDS):
+        inferred_type = "income"
 
-    auto_cat, norm_payee, norm_vpa = await classify_payee(
+    cat_flags, builtin_map = await get_user_category_state(session, user.id)
+    allowed_cats = set(cat_flags.keys()) | _INCOME_CATEGORIES
+
+    auto_cat, norm_payee, norm_vpa, resolved_tx_type = await classify_payee(
         session,
         user.id,
         body.merchant,
         body.payee_vpa,
-        allowed_categories=allowed_cats,
+        allowed_categories=set(cat_flags.keys()),
         builtin_name_map=builtin_map,
+        tx_type=inferred_type,
+        raw_note=body.raw_note or body.note,
     )
 
-    window_start = occurred - timedelta(minutes=2)
-    window_end = occurred + timedelta(minutes=2)
+    window_start = occurred - timedelta(hours=6)
+    window_end = occurred + timedelta(hours=6)
     existing_dup = await session.scalar(
         select(Transaction).where(
             Transaction.user_id == user.id,
             Transaction.amount == body.amount,
-            Transaction.normalized_payee == norm_payee,
+            Transaction.tx_type == resolved_tx_type,
             Transaction.occurred_at >= window_start,
             Transaction.occurred_at <= window_end,
         )
@@ -793,6 +1212,8 @@ async def create_transaction(
         if body.category and body.category in allowed_cats
         else auto_cat
     )
+    resolved_mode = _infer_payment_mode(body.source, body.payment_mode)
+    clean_note = body.note.strip() if body.note and body.note.strip() else None
 
     tx = Transaction(
         user_id=user.id,
@@ -801,6 +1222,9 @@ async def create_transaction(
         normalized_payee=norm_payee,
         payee_vpa=norm_vpa,
         category=final_category,
+        tx_type=resolved_tx_type,
+        payment_mode=resolved_mode,
+        note=clean_note,
         source=body.source.strip() or "manual",
         utr_ref=clean_utr,
         raw_note=body.raw_note,
@@ -809,7 +1233,14 @@ async def create_transaction(
     session.add(tx)
     await session.commit()
     await session.refresh(tx)
-    return _to_tx_out(tx)
+
+    alert: CategoryAlertTriggeredOut | None = None
+    if tx.tx_type == "expense" and cat_flags.get(tx.category, True):
+        alert = await _evaluate_category_budget_alert(
+            session, user.id, tx.category, tx.occurred_at
+        )
+
+    return _to_tx_out(tx, budget_alert=alert)
 
 
 @router.post("/recategorize-merchant", response_model=MerchantRecategorizeOut)
@@ -819,7 +1250,7 @@ async def recategorize_merchant_transactions(
     session: AsyncSession = Depends(get_session),
 ):
     cat_flags = await get_user_category_flags(session, user.id)
-    allowed_cats = set(cat_flags.keys())
+    allowed_cats = set(cat_flags.keys()) | _INCOME_CATEGORIES
 
     if body.to_category not in allowed_cats:
         raise ApiError(422, "INVALID_CATEGORY", "Unknown expense category.")
@@ -845,14 +1276,14 @@ async def recategorize_merchant_transactions(
             .values(category=body.to_category)
         )
 
-    if body.remember_rule:
+    if body.remember_rule and body.to_category in cat_flags:
         await save_merchant_rule(
             session,
             user.id,
             norm_payee,
             sample_vpa,
             body.to_category,
-            allowed_categories=allowed_cats,
+            allowed_categories=set(cat_flags.keys()),
         )
 
     await session.commit()
@@ -867,11 +1298,8 @@ async def update_transaction_category(
     session: AsyncSession = Depends(get_session),
 ):
     cat_flags, builtin_map = await get_user_category_state(session, user.id)
-    allowed_cats = set(cat_flags.keys())
+    allowed_cats = set(cat_flags.keys()) | _INCOME_CATEGORIES
     fallback_other = builtin_map.get("Other", "Other")
-
-    if body.category not in allowed_cats:
-        raise ApiError(422, "INVALID_CATEGORY", "Unknown expense category.")
 
     tx = await session.scalar(
         select(Transaction).where(
@@ -882,16 +1310,34 @@ async def update_transaction_category(
     if tx is None:
         raise ApiError(404, "NOT_FOUND", "Transaction not found.")
 
-    tx.category = body.category
+    if body.category is not None:
+        if body.category not in allowed_cats:
+            raise ApiError(422, "INVALID_CATEGORY", "Unknown expense category.")
+        tx.category = body.category
 
-    if body.remember_rule:
+    if body.tx_type is not None:
+        tx.tx_type = body.tx_type
+
+    if body.payment_mode is not None:
+        tx.payment_mode = body.payment_mode
+
+    if body.note is not None:
+        cleaned = body.note.strip()
+        tx.note = cleaned if cleaned else None
+
+    if (
+        body.category is not None
+        and body.remember_rule
+        and body.category in cat_flags
+        and (tx.tx_type or "expense") == "expense"
+    ):
         await save_merchant_rule(
             session,
             user.id,
             tx.normalized_payee,
             tx.payee_vpa,
             body.category,
-            allowed_categories=allowed_cats,
+            allowed_categories=set(cat_flags.keys()),
         )
         if body.apply_to_past_other:
             filters: list[ColumnElement[bool]] = [
@@ -903,6 +1349,7 @@ async def update_transaction_category(
                 update(Transaction)
                 .where(
                     Transaction.user_id == user.id,
+                    Transaction.tx_type == "expense",
                     Transaction.category == fallback_other,
                     or_(*filters),
                 )
@@ -912,6 +1359,49 @@ async def update_transaction_category(
     await session.commit()
     await session.refresh(tx)
     return _to_tx_out(tx)
+
+
+@router.delete("/by-range", response_model=MerchantRecategorizeOut)
+async def delete_transactions_by_date_range(
+    start_date: date = Query(...),
+    end_date: date = Query(...),
+    tz_offset_minutes: int = Query(default=330, ge=-720, le=840),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    if end_date < start_date:
+        raise ApiError(422, "INVALID_RANGE", "End date cannot be earlier than start date.")
+
+    offset_mins = max(-720, min(840, tz_offset_minutes))
+    tz = timezone(timedelta(minutes=offset_mins))
+
+    start_local = datetime(start_date.year, start_date.month, start_date.day, 0, 0, 0, tzinfo=tz)
+    end_next_day = end_date + timedelta(days=1)
+    end_local = datetime(end_next_day.year, end_next_day.month, end_next_day.day, 0, 0, 0, tzinfo=tz)
+
+    start_utc = start_local.astimezone(timezone.utc)
+    end_utc = end_local.astimezone(timezone.utc)
+
+    matching_ids = (
+        await session.scalars(
+            select(Transaction.id).where(
+                Transaction.user_id == user.id,
+                Transaction.occurred_at >= start_utc,
+                Transaction.occurred_at < end_utc,
+            )
+        )
+    ).all()
+
+    if matching_ids:
+        await session.execute(
+            delete(Transaction).where(
+                Transaction.user_id == user.id,
+                Transaction.id.in_(matching_ids),
+            )
+        )
+        await session.commit()
+
+    return MerchantRecategorizeOut(updated_count=len(matching_ids))
 
 
 @router.delete("/{tx_id}", status_code=204)

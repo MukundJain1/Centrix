@@ -39,7 +39,9 @@ class BankSmsReceiver : BroadcastReceiver() {
 
             val appCtx = context.applicationContext
             if (UpiNotificationListener.enqueueIfNotDuplicate(appCtx, parsed)) {
-                ExpenseNotificationHelper.onExpenseCaptured(appCtx, parsed)
+                if (parsed.txType == "expense") {
+                    ExpenseNotificationHelper.onExpenseCaptured(appCtx, parsed)
+                }
                 UpiNotificationListener.notifyFlutterOnMainThread()
             }
         }
