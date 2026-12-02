@@ -34,6 +34,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         ExpenseNotificationHelper.ensureChannels(applicationContext)
+        UpiNotificationListener.ensureRebind(applicationContext)
 
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
         UpiNotificationListener.activeChannel = channel
@@ -54,6 +55,9 @@ class MainActivity : FlutterActivity() {
                     val enabled = NotificationManagerCompat
                         .getEnabledListenerPackages(this)
                         .contains(packageName)
+                    if (enabled) {
+                        UpiNotificationListener.ensureRebind(applicationContext)
+                    }
                     result.success(enabled)
                 }
 
@@ -136,7 +140,6 @@ class MainActivity : FlutterActivity() {
                         result.error("SMS_PERMISSION_DENIED", "READ_SMS permission not granted.", null)
                         return@setMethodCallHandler
                     }
-                    // Run SMS cursor query + regex parsing on background thread so UI stays 60fps
                     smsExecutor.execute {
                         try {
                             val items = scanBankSmsInbox(days)
@@ -227,8 +230,15 @@ class MainActivity : FlutterActivity() {
                 }
 
                 "consumePending" -> {
+                    UpiNotificationListener.ensureRebind(applicationContext)
                     val items = UpiNotificationListener.consumePending(applicationContext)
                     result.success(items)
+                }
+
+                "ackPending" -> {
+                    val ids = call.argument<List<String>>("qids") ?: emptyList()
+                    UpiNotificationListener.ackPending(applicationContext, ids)
+                    result.success(true)
                 }
 
                 else -> result.notImplemented()
@@ -280,6 +290,7 @@ class MainActivity : FlutterActivity() {
                 map["payee_vpa"] = parsed.payeeVpa
                 map["utr_ref"] = parsed.utrRef
                 map["tx_type"] = parsed.txType
+                map["payment_mode"] = parsed.paymentMode
                 map["source"] = "sms"
                 map["raw_note"] = "[${parsed.sourceApp}] ${parsed.rawNote}"
                 map["occurred_at"] = UpiNotificationListener.toIsoUtc(parsed.occurredAtMillis)

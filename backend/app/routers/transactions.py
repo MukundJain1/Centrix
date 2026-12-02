@@ -5,16 +5,21 @@ from collections import defaultdict
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from sqlalchemy import ColumnElement, delete, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..categorizer import (
+    BUILTIN_CATEGORIES,
+    _ATM_OR_SELF_KEYWORDS,
+    _KEYWORD_MAP,
+    build_rule_keys,
     classify_income_label,
     classify_payee,
     get_user_category_flags,
     get_user_category_state,
+    lookup_merchant_rule_prefs,
     normalize_payee,
     normalize_vpa,
     save_merchant_rule,
@@ -22,7 +27,7 @@ from ..categorizer import (
 from ..db import get_session
 from ..deps import current_user
 from ..errors import ApiError
-from ..models import CategoryBudget, Transaction, User, UserProfile
+from ..models import CategoryBudget, Transaction, User, UserProfile, MerchantRule
 from ..schemas import (
     BatchImportOut,
     BucketPointOut,
@@ -42,7 +47,7 @@ from ..schemas import (
     TransactionOut,
     TransactionUpdateIn,
 )
-from ..statement_parser import parse_bank_statement
+from ..statement_parser import extract_narration_details, parse_bank_statement
 from ..timeutil import as_utc, utcnow
 
 router = APIRouter(prefix="/v1/transactions", tags=["transactions"])
@@ -75,7 +80,7 @@ _CREDIT_HINT_KEYWORDS = (
     "reversal",
     "bank credit",
 )
-_BALANCE_ONLY_PHRASES = (
+_PROMO_OR_BALANCE_PHRASES = (
     "balance as on",
     "balance in a/c",
     "balance in your a/c",
@@ -88,19 +93,39 @@ _BALANCE_ONLY_PHRASES = (
     "minimum balance",
     "min balance",
     "low balance",
+    "personal loan",
+    "instant loan",
+    "pre-approved",
+    "preapproved",
+    "loan offer",
+    "loan upto",
+    "loan up to",
+    "get loan",
+    "get a loan",
+    "eligible for",
+    "eligibility",
+    "check your",
+    "check limit",
+    "credit limit",
+    "credit line",
+    "pay later",
+    "paylater",
+    "apply now",
+    "avail now",
+    "claim now",
 )
 _ACTIVE_TX_VERBS_RE = re.compile(
-    r"(?:debited|credited|paid|sent|received|withdrawn|spent|refunded|refund|cashback|salary|deposited|purchase|transferred|trf)",
+    r"\b(?:debited|credited|paid|sent|received|withdrawn|spent|refunded|refund|cashback|salary|deposited|purchase|transferred|trf)\b",
     re.IGNORECASE,
 )
 
 
-def _is_balance_only_note(merchant: str, raw_note: str | None) -> bool:
+def _is_non_transaction_note(merchant: str, raw_note: str | None) -> bool:
     text = f"{merchant} {raw_note or ''}".lower()
-    if any(p in text for p in _BALANCE_ONLY_PHRASES):
+    if any(p in text for p in _PROMO_OR_BALANCE_PHRASES):
         return True
     primary = re.split(
-        r"(?:avl\s*bal|available\s*bal|clear\s*bal|ledger\s*bal|closing\s*bal)",
+        r"\b(?:avl\s*bal|available\s*bal|clear\s*bal|ledger\s*bal|closing\s*bal)\b",
         text,
     )[0]
     if raw_note and ("bal" in text or "balance" in text) and not _ACTIVE_TX_VERBS_RE.search(primary):
@@ -108,15 +133,58 @@ def _is_balance_only_note(merchant: str, raw_note: str | None) -> bool:
     return False
 
 
-def _infer_payment_mode(source: str, explicit_mode: str | None) -> str:
+def _infer_payment_mode(
+    source: str,
+    explicit_mode: str | None,
+    payee_vpa: str | None = None,
+    raw_note: str | None = None,
+) -> str:
+    note_lower = f"{payee_vpa or ''} {raw_note or ''}".lower()
     if explicit_mode in {"upi", "cash", "card", "bank"}:
+        if explicit_mode == "bank" and (payee_vpa or "upi" in note_lower or "@" in note_lower):
+            return "upi"
         return explicit_mode
     src = source.strip().lower()
-    if src in {"upi_notification", "notification"}:
+    if src in {"upi_notification", "notification"} or payee_vpa or "upi" in note_lower or "@" in note_lower:
         return "upi"
     if src in {"sms", "statement"}:
         return "bank"
     return "upi"
+
+
+def _resolve_display_merchant(
+    merchant: str,
+    payee_vpa: str | None,
+    raw_note: str | None,
+    tx_type: str,
+) -> str:
+    clean = merchant.strip()
+    generic_names = {"bank credit", "upi payment", "bank entry", "clearing", ""}
+    if clean.lower() not in generic_names:
+        return clean
+
+    if raw_note:
+        stripped = re.sub(r"^\[[^\]]+\]\s*", "", raw_note).strip()
+        extracted, _, _ = extract_narration_details(stripped)
+        if extracted and extracted.lower() not in generic_names and len(extracted) >= 2:
+            return extracted
+
+    if payee_vpa and "@" in payee_vpa:
+        handle = re.sub(r"[._-]+", " ", payee_vpa.split("@", 1)[0])
+        handle = re.sub(r"\d+$", "", handle).strip()
+        if len(handle) >= 2:
+            return handle.title()
+
+    if tx_type == "income":
+        lower_note = (raw_note or "").lower()
+        if "salary" in lower_note:
+            return "Salary Credit"
+        if "refund" in lower_note:
+            return "Merchant Refund"
+        if "cashback" in lower_note:
+            return "Cashback Credit"
+
+    return clean or ("Bank Credit" if tx_type == "income" else "UPI Payment")
 
 
 def _to_tx_out(
@@ -132,6 +200,8 @@ def _to_tx_out(
         tx_type=tx.tx_type or "expense",
         payment_mode=tx.payment_mode or "upi",
         note=tx.note,
+        is_fixed_bill=bool(tx.is_fixed_bill),
+        spread_months=max(1, int(tx.spread_months or 1)),
         source=tx.source,
         utr_ref=tx.utr_ref,
         occurred_at=tx.occurred_at,
@@ -142,6 +212,8 @@ def _to_tx_out(
 def _is_personal_expense(tx: Transaction, cat_flags: dict[str, bool]) -> bool:
     if (tx.tx_type or "expense") != "expense":
         return False
+    if bool(tx.is_fixed_bill):
+        return False
     return cat_flags.get(tx.category, True)
 
 
@@ -149,9 +221,14 @@ def _is_moved_or_transfer(tx: Transaction, cat_flags: dict[str, bool]) -> bool:
     t_type = tx.tx_type or "expense"
     if t_type == "moved":
         return True
-    if t_type == "expense" and not cat_flags.get(tx.category, True):
+    if t_type == "expense" and (bool(tx.is_fixed_bill) or not cat_flags.get(tx.category, True)):
         return True
     return False
+
+
+def _effective_expense_amount(tx: Transaction) -> float:
+    div = max(1, int(tx.spread_months or 1))
+    return float(tx.amount) / div
 
 
 def _build_timeline_buckets(
@@ -331,12 +408,14 @@ def _rank_items(
     txs: Sequence[Transaction],
     key_fn: Callable[[Transaction], str],
     window_total: float,
+    amount_fn: Callable[[Transaction], float] | None = None,
 ) -> list[RankedSpendOut]:
     totals: dict[str, float] = defaultdict(float)
     counts: dict[str, int] = defaultdict(int)
+    get_amt = amount_fn or (lambda t: float(t.amount))
     for tx in txs:
         k = key_fn(tx)
-        amt = float(tx.amount)
+        amt = get_amt(tx)
         totals[k] += amt
         counts[k] += 1
 
@@ -385,13 +464,14 @@ async def _evaluate_category_budget_alert(
                 Transaction.user_id == user_id,
                 Transaction.category == category,
                 Transaction.tx_type == "expense",
+                Transaction.is_fixed_bill.is_(False),
                 Transaction.occurred_at >= month_start.astimezone(timezone.utc),
                 Transaction.occurred_at < month_end.astimezone(timezone.utc),
             )
         )
     ).all()
 
-    spent = round(sum(float(r.amount) for r in rows), 2)
+    spent = round(sum(_effective_expense_amount(r) for r in rows), 2)
     limit_val = float(budget.monthly_limit)
     if limit_val <= 0:
         return None
@@ -492,7 +572,7 @@ async def get_passbook(
         if t_type == "income":
             income_total += amt
             matches_flow = flow in {"all", "income"}
-        elif _is_moved_or_transfer(r, cat_flags):
+        elif t_type == "moved" or not cat_flags.get(r.category, True):
             moved_total += amt
             matches_flow = flow in {"all", "moved"}
         else:
@@ -708,6 +788,10 @@ async def confirm_bank_statement_import(
             skipped_duplicates += 1
             continue
 
+        saved_fixed, saved_spread = await lookup_merchant_rule_prefs(
+            session, user.id, norm_payee, norm_vpa
+        )
+
         if row.category in allowed_cats:
             category = row.category
         elif row_type == "income":
@@ -722,6 +806,10 @@ async def confirm_bank_statement_import(
         )
         occurred_utc = local_dt.astimezone(timezone.utc)
 
+        resolved_mode = _infer_payment_mode(
+            "statement", None, payee_vpa=norm_vpa, raw_note=row.raw_narration
+        )
+
         tx = Transaction(
             user_id=user.id,
             amount=amt,
@@ -730,7 +818,9 @@ async def confirm_bank_statement_import(
             payee_vpa=norm_vpa,
             category=category,
             tx_type=row_type,
-            payment_mode="bank",
+            payment_mode=resolved_mode,
+            is_fixed_bill=saved_fixed,
+            spread_months=saved_spread,
             source="statement",
             utr_ref=clean_utr,
             raw_note=row.raw_narration,
@@ -841,7 +931,7 @@ async def get_spending_summary(
 
     for tx in expense_rows:
         local_dt = as_utc(tx.occurred_at).astimezone(tz)
-        amt = float(tx.amount)
+        amt = _effective_expense_amount(tx)
         if local_dt.weekday() >= 5:
             weekend_total += amt
         else:
@@ -880,7 +970,7 @@ async def get_spending_summary(
     src_counts: dict[str, int] = defaultdict(int)
     for tx in expense_rows:
         label = _SOURCE_LABELS.get(tx.source, "Other")
-        src_totals[label] += float(tx.amount)
+        src_totals[label] += _effective_expense_amount(tx)
         src_counts[label] += 1
 
     by_source = [
@@ -921,8 +1011,12 @@ async def get_spending_summary(
             )
             for i in range(len(buckets))
         ],
-        by_category=_rank_items(expense_rows, lambda t: t.category, total_spent),
-        by_merchant=_rank_items(expense_rows, lambda t: t.merchant, total_spent),
+        by_category=_rank_items(
+            expense_rows, lambda t: t.category, total_spent, amount_fn=_effective_expense_amount
+        ),
+        by_merchant=_rank_items(
+            expense_rows, lambda t: t.merchant, total_spent, amount_fn=_effective_expense_amount
+        ),
         by_non_expense_category=_rank_items(
             non_expense_rows, lambda t: t.category, non_expense_total
         ),
@@ -1077,7 +1171,8 @@ async def create_transactions_batch(
         return BatchImportOut(imported_count=0, skipped_duplicates=0)
 
     cat_flags, builtin_map = await get_user_category_state(session, user.id)
-    allowed_cats = set(cat_flags.keys()) | _INCOME_CATEGORIES
+    base_cats = set(cat_flags.keys())
+    allowed_cats = base_cats | _INCOME_CATEGORIES
 
     existing = (
         await session.scalars(
@@ -1085,25 +1180,33 @@ async def create_transactions_batch(
         )
     ).all()
 
+    rules = (
+        await session.scalars(
+            select(MerchantRule).where(MerchantRule.user_id == user.id)
+        )
+    ).all()
+    rules_by_key = {r.match_key: r for r in rules}
+
     existing_utrs = {t.utr_ref for t in existing if t.utr_ref}
     existing_fps = {
         (
-            as_utc(t.occurred_at).date(),
+            as_utc(t.occurred_at).replace(second=0, microsecond=0),
             Decimal(str(t.amount)).quantize(Decimal("0.01")),
             t.tx_type or "expense",
         )
         for t in existing
     }
 
-    imported = 0
+    rows_to_insert: list[dict[str, object]] = []
     skipped = 0
+    now = utcnow()
 
     for body in items:
-        if _is_balance_only_note(body.merchant, body.raw_note):
+        if _is_non_transaction_note(body.merchant, body.raw_note):
             skipped += 1
             continue
 
-        occurred = as_utc(body.occurred_at) if body.occurred_at else utcnow()
+        occurred = as_utc(body.occurred_at) if body.occurred_at else now
         clean_utr = body.utr_ref.strip() if body.utr_ref and body.utr_ref.strip() else None
         amt = body.amount.quantize(Decimal("0.01"))
 
@@ -1112,47 +1215,87 @@ async def create_transactions_batch(
         if inferred_type == "expense" and any(k in hint for k in _CREDIT_HINT_KEYWORDS):
             inferred_type = "income"
 
-        auto_cat, norm_payee, norm_vpa, resolved_type = await classify_payee(
-            session,
-            user.id,
-            body.merchant,
-            body.payee_vpa,
-            allowed_categories=set(cat_flags.keys()),
-            builtin_name_map=builtin_map,
-            tx_type=inferred_type,
-            raw_note=body.raw_note or body.note,
+        display_merchant = _resolve_display_merchant(
+            body.merchant, body.payee_vpa, body.raw_note, inferred_type
         )
+        norm_payee = normalize_payee(display_merchant)
+        norm_vpa = normalize_vpa(body.payee_vpa)
+        keys = build_rule_keys(norm_payee, norm_vpa)
+        searchable = f"{norm_payee} {norm_vpa or ''} {(body.raw_note or body.note or '').lower()}".strip()
 
-        fp = (occurred.date(), amt, resolved_type)
+        saved_fixed = False
+        saved_spread = 1
+        matched_rule: MerchantRule | None = None
+        for k in keys:
+            if k in rules_by_key:
+                matched_rule = rules_by_key[k]
+                saved_fixed = bool(matched_rule.is_fixed_bill)
+                saved_spread = max(1, int(matched_rule.spread_months or 1))
+                break
+
+        if inferred_type == "income":
+            resolved_type = "income"
+            auto_cat = classify_income_label(searchable)
+        elif inferred_type == "moved" or any(kw in searchable for kw in _ATM_OR_SELF_KEYWORDS):
+            resolved_type = "moved"
+            auto_cat = builtin_map.get("Friends & Family", "Friends & Family")
+        else:
+            resolved_type = "expense"
+            if matched_rule and matched_rule.category in base_cats:
+                auto_cat = matched_rule.category
+            else:
+                auto_cat = builtin_map.get("Other", "Other")
+                for cat_name, kws in _KEYWORD_MAP:
+                    if any(kw in searchable for kw in kws):
+                        auto_cat = builtin_map.get(cat_name, cat_name)
+                        break
+
+        fp = (occurred.replace(second=0, microsecond=0), amt, resolved_type)
         if (clean_utr and clean_utr in existing_utrs) or (fp in existing_fps):
             skipped += 1
             continue
 
+        eff_fixed = body.is_fixed_bill if body.is_fixed_bill is not None else saved_fixed
+        eff_spread = (
+            max(1, min(24, body.spread_months))
+            if body.spread_months is not None
+            else saved_spread
+        )
         final_cat = body.category if body.category in allowed_cats else auto_cat
-        session.add(
-            Transaction(
-                user_id=user.id,
-                amount=amt,
-                merchant=body.merchant.strip(),
-                normalized_payee=norm_payee,
-                payee_vpa=norm_vpa,
-                category=final_cat,
-                tx_type=resolved_type,
-                payment_mode=_infer_payment_mode(body.source, body.payment_mode),
-                note=body.note.strip() if body.note and body.note.strip() else None,
-                source=body.source.strip() or "sms",
-                utr_ref=clean_utr,
-                raw_note=body.raw_note,
-                occurred_at=occurred,
-            )
+        resolved_mode = _infer_payment_mode(
+            body.source, body.payment_mode, payee_vpa=norm_vpa, raw_note=body.raw_note
+        )
+
+        rows_to_insert.append(
+            {
+                "id": uuid.uuid4(),
+                "user_id": user.id,
+                "amount": amt,
+                "merchant": display_merchant,
+                "normalized_payee": norm_payee,
+                "payee_vpa": norm_vpa,
+                "category": final_cat,
+                "tx_type": resolved_type,
+                "payment_mode": resolved_mode,
+                "note": body.note.strip() if body.note and body.note.strip() else None,
+                "is_fixed_bill": eff_fixed,
+                "spread_months": eff_spread,
+                "source": body.source.strip() or "sms",
+                "utr_ref": clean_utr,
+                "raw_note": body.raw_note,
+                "occurred_at": occurred,
+                "created_at": now,
+            }
         )
         if clean_utr:
             existing_utrs.add(clean_utr)
         existing_fps.add(fp)
-        imported += 1
+
+    for i in range(0, len(rows_to_insert), 200):
+        await session.execute(pg_insert(Transaction).values(rows_to_insert[i : i + 200]))
 
     await session.commit()
-    return BatchImportOut(imported_count=imported, skipped_duplicates=skipped)
+    return BatchImportOut(imported_count=len(rows_to_insert), skipped_duplicates=skipped)
 
 
 @router.post("", response_model=TransactionOut, status_code=201)
@@ -1161,6 +1304,9 @@ async def create_transaction(
     user: User = Depends(current_user),
     session: AsyncSession = Depends(get_session),
 ):
+    if _is_non_transaction_note(body.merchant, body.raw_note):
+        raise ApiError(422, "PROMO_OR_BALANCE_SMS", "Ignored promotional or balance-only message.")
+
     occurred = as_utc(body.occurred_at) if body.occurred_at else utcnow()
     clean_utr = body.utr_ref.strip() if body.utr_ref and body.utr_ref.strip() else None
 
@@ -1179,13 +1325,17 @@ async def create_transaction(
     if inferred_type == "expense" and any(k in searchable_hint for k in _CREDIT_HINT_KEYWORDS):
         inferred_type = "income"
 
+    display_merchant = _resolve_display_merchant(
+        body.merchant, body.payee_vpa, body.raw_note, inferred_type
+    )
+
     cat_flags, builtin_map = await get_user_category_state(session, user.id)
     allowed_cats = set(cat_flags.keys()) | _INCOME_CATEGORIES
 
     auto_cat, norm_payee, norm_vpa, resolved_tx_type = await classify_payee(
         session,
         user.id,
-        body.merchant,
+        display_merchant,
         body.payee_vpa,
         allowed_categories=set(cat_flags.keys()),
         builtin_name_map=builtin_map,
@@ -1207,24 +1357,38 @@ async def create_transaction(
     if existing_dup is not None:
         return _to_tx_out(existing_dup)
 
+    saved_fixed, saved_spread = await lookup_merchant_rule_prefs(
+        session, user.id, norm_payee, norm_vpa
+    )
+    eff_fixed = body.is_fixed_bill if body.is_fixed_bill is not None else saved_fixed
+    eff_spread = (
+        max(1, min(24, body.spread_months))
+        if body.spread_months is not None
+        else saved_spread
+    )
+
     final_category = (
         body.category
         if body.category and body.category in allowed_cats
         else auto_cat
     )
-    resolved_mode = _infer_payment_mode(body.source, body.payment_mode)
+    resolved_mode = _infer_payment_mode(
+        body.source, body.payment_mode, payee_vpa=norm_vpa, raw_note=body.raw_note
+    )
     clean_note = body.note.strip() if body.note and body.note.strip() else None
 
     tx = Transaction(
         user_id=user.id,
         amount=body.amount,
-        merchant=body.merchant.strip(),
+        merchant=display_merchant,
         normalized_payee=norm_payee,
         payee_vpa=norm_vpa,
         category=final_category,
         tx_type=resolved_tx_type,
         payment_mode=resolved_mode,
         note=clean_note,
+        is_fixed_bill=eff_fixed,
+        spread_months=eff_spread,
         source=body.source.strip() or "manual",
         utr_ref=clean_utr,
         raw_note=body.raw_note,
@@ -1235,7 +1399,7 @@ async def create_transaction(
     await session.refresh(tx)
 
     alert: CategoryAlertTriggeredOut | None = None
-    if tx.tx_type == "expense" and cat_flags.get(tx.category, True):
+    if tx.tx_type == "expense" and not tx.is_fixed_bill and cat_flags.get(tx.category, True):
         alert = await _evaluate_category_budget_alert(
             session, user.id, tx.category, tx.occurred_at
         )
@@ -1325,10 +1489,15 @@ async def update_transaction_category(
         cleaned = body.note.strip()
         tx.note = cleaned if cleaned else None
 
+    if body.is_fixed_bill is not None:
+        tx.is_fixed_bill = body.is_fixed_bill
+
+    if body.spread_months is not None:
+        tx.spread_months = max(1, min(24, body.spread_months))
+
     if (
-        body.category is not None
-        and body.remember_rule
-        and body.category in cat_flags
+        body.remember_rule
+        and tx.category in cat_flags
         and (tx.tx_type or "expense") == "expense"
     ):
         await save_merchant_rule(
@@ -1336,10 +1505,12 @@ async def update_transaction_category(
             user.id,
             tx.normalized_payee,
             tx.payee_vpa,
-            body.category,
+            tx.category,
             allowed_categories=set(cat_flags.keys()),
+            is_fixed_bill=bool(tx.is_fixed_bill),
+            spread_months=max(1, int(tx.spread_months or 1)),
         )
-        if body.apply_to_past_other:
+        if body.category is not None and body.apply_to_past_other:
             filters: list[ColumnElement[bool]] = [
                 Transaction.normalized_payee == tx.normalized_payee
             ]

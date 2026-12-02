@@ -17,14 +17,15 @@ class PassbookScreen extends StatefulWidget {
 
 class _PassbookScreenState extends State<PassbookScreen> {
   String _flow = 'all'; // 'all' | 'expense' | 'income' | 'moved'
-  String _timeline = 'this_month'; // 'this_week' | 'this_month' | 'last_month' | 'month' | 'all'
+  String _timeline = 'this_month';
   late int _selectedYear = DateTime.now().year;
   late int _selectedMonth = DateTime.now().month;
-  String? _paymentMode; // null | 'upi' | 'cash' | 'card' | 'bank'
+  String? _paymentMode; // null = All Modes | 'upi' | 'cash' | 'card' | 'bank'
 
   final _searchCtrl = TextEditingController();
   bool _loading = false;
   bool _revealMasked = false;
+  int _reqSeq = 0;
 
   String _windowLabel = 'This Month';
   double _spendingTotal = 0;
@@ -52,8 +53,9 @@ class _PassbookScreenState extends State<PassbookScreen> {
   }
 
   Future<void> _loadPassbook() async {
-    if (_loading) return;
+    final seq = ++_reqSeq;
     setState(() => _loading = true);
+
     final raw = await ExpenseRepository.instance.fetchPassbook(
       flow: _flow,
       timeline: _timeline,
@@ -62,7 +64,8 @@ class _PassbookScreenState extends State<PassbookScreen> {
       paymentMode: _paymentMode,
       query: _searchCtrl.text,
     );
-    if (!mounted) return;
+
+    if (!mounted || seq != _reqSeq) return;
     setState(() {
       _loading = false;
       if (raw != null) {
@@ -81,6 +84,12 @@ class _PassbookScreenState extends State<PassbookScreen> {
   void _setFlow(String next) {
     if (_flow == next) return;
     setState(() => _flow = next);
+    _loadPassbook();
+  }
+
+  void _setPaymentMode(String? nextMode) {
+    if (_paymentMode == nextMode) return;
+    setState(() => _paymentMode = nextMode);
     _loadPassbook();
   }
 
@@ -260,12 +269,41 @@ class _PassbookScreenState extends State<PassbookScreen> {
     return '$hour:$minute ${d.hour < 12 ? 'AM' : 'PM'}';
   }
 
+  String _humanTitle(Expense tx) {
+    final m = tx.merchant.trim();
+    if (m.contains('@')) {
+      final handle = m
+          .split('@')
+          .first
+          .replaceAll(RegExp(r'[._-]+'), ' ')
+          .replaceAll(RegExp(r'\d+$'), '')
+          .trim();
+      if (handle.length >= 2) {
+        return handle
+            .split(' ')
+            .where((w) => w.isNotEmpty)
+            .map((w) => '${w[0].toUpperCase()}${w.substring(1).toLowerCase()}')
+            .join(' ');
+      }
+    }
+    return m;
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppSettings.instance;
     final width = MediaQuery.sizeOf(context).width;
     final hPad = width < 360 ? 16.0 : 20.0;
-    final txns = _hasRemote ? _remoteTransactions : ExpenseRepository.instance.all;
+
+    final txns = _hasRemote
+        ? _remoteTransactions
+        : ExpenseRepository.instance.all.where((t) {
+            if (_flow != 'all' && t.txType != _flow) return false;
+            if (_paymentMode != null && t.paymentMode != _paymentMode) {
+              return false;
+            }
+            return true;
+          }).toList();
 
     return Align(
       alignment: Alignment.topCenter,
@@ -499,7 +537,7 @@ class _PassbookScreenState extends State<PassbookScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              // 4. Search + Payment Mode Filter Chips
+              // 4. Search Bar
               TextField(
                 controller: _searchCtrl,
                 onChanged: (_) => _loadPassbook(),
@@ -526,7 +564,9 @@ class _PassbookScreenState extends State<PassbookScreen> {
                           },
                         )
                       : null,
-                  hintText: 'Search payee, category or note...',
+                  hintText: _flow == 'income'
+                      ? 'Search sender, salary, refund...'
+                      : 'Search payee, category or note...',
                   hintStyle: const TextStyle(
                     color: AppColors.textMuted,
                     fontSize: 13,
@@ -541,6 +581,7 @@ class _PassbookScreenState extends State<PassbookScreen> {
                 ),
               ),
               const SizedBox(height: 8),
+              // 5. Payment Mode Filter Chips: All Modes | UPI | Cash | Card | Bank
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -558,10 +599,7 @@ class _PassbookScreenState extends State<PassbookScreen> {
                           label: Text(m.$2),
                           selected: _paymentMode == m.$1,
                           showCheckmark: false,
-                          onSelected: (_) {
-                            setState(() => _paymentMode = m.$1);
-                            _loadPassbook();
-                          },
+                          onSelected: (_) => _setPaymentMode(m.$1),
                           backgroundColor: AppColors.inputSurface,
                           selectedColor: AppColors.primaryAccent
                               .withValues(alpha: 0.2),
@@ -575,11 +613,19 @@ class _PassbookScreenState extends State<PassbookScreen> {
                                 ? AppColors.primaryAccent
                                 : AppColors.textMuted,
                             fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
                   ],
+                ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Tap any card to change its payment type (UPI, Cash, Card, Bank) or category.',
+                style: TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 11,
                 ),
               ),
               if (_loading) ...[
@@ -590,8 +636,8 @@ class _PassbookScreenState extends State<PassbookScreen> {
                   backgroundColor: Colors.transparent,
                 ),
               ],
-              const SizedBox(height: 14),
-              // 5. Grouped Transaction Feed
+              const SizedBox(height: 12),
+              // 6. Grouped Transaction Feed
               if (txns.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 36),
@@ -621,7 +667,11 @@ class _PassbookScreenState extends State<PassbookScreen> {
                       ),
                       const SizedBox(height: 14),
                       ElevatedButton.icon(
-                        onPressed: () => showQuickLogSheet(context),
+                        onPressed: () => showQuickLogSheet(
+                          context,
+                          initialType:
+                              _flow == 'income' ? 'income' : 'expense',
+                        ),
                         icon: const Icon(Icons.add_rounded, size: 18),
                         label: const Text('Add Entry'),
                         style: ElevatedButton.styleFrom(
@@ -702,6 +752,19 @@ class _PassbookScreenState extends State<PassbookScreen> {
     return widgets;
   }
 
+  IconData _iconForIncomeCategory(String cat) {
+    switch (cat) {
+      case 'Salary':
+        return Icons.work_outline_rounded;
+      case 'Refund':
+        return Icons.keyboard_return_rounded;
+      case 'Cashback & Interest':
+        return Icons.redeem_rounded;
+      default:
+        return Icons.people_alt_outlined;
+    }
+  }
+
   Widget _passbookTile(BuildContext context, AppSettings s, Expense tx) {
     final meta = ExpenseCategories.of(tx.category);
     final isInc = tx.isIncome;
@@ -718,6 +781,9 @@ class _PassbookScreenState extends State<PassbookScreen> {
         : isMoved
             ? ''
             : '-';
+
+    final titleText = _humanTitle(tx);
+    final subtitleLabel = tx.category;
 
     return InkWell(
       borderRadius: BorderRadius.circular(16),
@@ -740,7 +806,7 @@ class _PassbookScreenState extends State<PassbookScreen> {
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Icon(
-                isInc ? Icons.south_west_rounded : meta.icon,
+                isInc ? _iconForIncomeCategory(tx.category) : meta.icon,
                 color: isInc ? AppColors.success : meta.color,
                 size: 20,
               ),
@@ -751,7 +817,7 @@ class _PassbookScreenState extends State<PassbookScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    tx.merchant,
+                    titleText,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -767,7 +833,7 @@ class _PassbookScreenState extends State<PassbookScreen> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       Text(
-                        '${isInc ? 'Income' : tx.category} · ${_formatTime(tx.date)}',
+                        '$subtitleLabel · ${_formatTime(tx.date)}',
                         style: const TextStyle(
                           color: AppColors.textMuted,
                           fontSize: 12,
@@ -791,10 +857,62 @@ class _PassbookScreenState extends State<PassbookScreen> {
                           ),
                         ),
                       ),
+                      if (tx.isFixedBill)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.secondaryAccent
+                                .withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'Baseline',
+                            style: TextStyle(
+                              color: AppColors.secondaryAccent,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      if (tx.spreadMonths > 1)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color:
+                                AppColors.primaryAccent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            '${tx.spreadMonths}m split',
+                            style: const TextStyle(
+                              color: AppColors.primaryAccent,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
+                  if (tx.payeeVpa != null && tx.payeeVpa!.isNotEmpty) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      tx.payeeVpa!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: AppColors.textMuted.withValues(alpha: 0.72),
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
                   if (tx.note != null && tx.note!.isNotEmpty) ...[
-                    const SizedBox(height: 4),
+                    const SizedBox(height: 3),
                     Text(
                       tx.note!,
                       maxLines: 1,

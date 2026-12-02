@@ -20,17 +20,26 @@ class UpiListenerBridge {
 
   bool _initialized = false;
   bool _flushing = false;
+  Timer? _retryTimer;
 
   bool get isSupported => !kIsWeb && Platform.isAndroid;
 
   void init() {
-    if (!isSupported || _initialized) return;
-    _initialized = true;
-    _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onPendingUpdated') {
-        await flushPending();
-      }
-    });
+    if (!isSupported) return;
+    if (!_initialized) {
+      _initialized = true;
+      _channel.setMethodCallHandler((call) async {
+        if (call.method == 'onPendingUpdated') {
+          await flushPending();
+        }
+      });
+      // Periodic retry every 12s so queued offline payments sync automatically
+      // as soon as the laptop server / adb reverse comes back online.
+      _retryTimer?.cancel();
+      _retryTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+        flushPending();
+      });
+    }
     flushPending();
   }
 
@@ -122,13 +131,23 @@ class UpiListenerBridge {
     }
   }
 
+  String _resolveModeFromItem(Map<String, dynamic> item) {
+    final explicit = item['payment_mode'] as String?;
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    final vpa = item['payee_vpa'] as String?;
+    final raw = (item['raw_note'] as String? ?? '').toLowerCase();
+    if ((vpa != null && vpa.isNotEmpty) || raw.contains('upi')) {
+      return 'upi';
+    }
+    return 'bank';
+  }
+
   Future<int> scanAndImportPastSms({
     required int days,
     void Function(int processed, int total, int imported)? onProgress,
   }) async {
     if (!isSupported) return 0;
 
-    // Phase 1: Native background thread scans inbox (smoothly animate 5% -> 38%)
     var syntheticPct = 5;
     onProgress?.call(syntheticPct, 100, 0);
     final scanTicker = Timer.periodic(const Duration(milliseconds: 120), (t) {
@@ -172,7 +191,7 @@ class UpiListenerBridge {
         'merchant': (item['merchant'] as String?) ?? 'Bank SMS',
         'payee_vpa': item['payee_vpa'],
         'tx_type': (item['tx_type'] as String?) ?? 'expense',
-        'payment_mode': 'bank',
+        'payment_mode': _resolveModeFromItem(item),
         'source': 'sms',
         'utr_ref': item['utr_ref'],
         'raw_note': item['raw_note'],
@@ -180,7 +199,6 @@ class UpiListenerBridge {
       });
     }
 
-    // Phase 2: Single batch API upload (smoothly advance 45% -> 92% while saving)
     var currentStep = (total * 0.45).round();
     final maxStep = (total * 0.92).round();
     onProgress?.call(currentStep, total, 0);
@@ -297,10 +315,13 @@ class UpiListenerBridge {
     await _channel.invokeMethod('openAppSettings');
   }
 
+  /// Reads pending offline transactions and ONLY deletes them from native
+  /// storage once the server has confirmed saving them.
   Future<int> flushPending() async {
     if (!isSupported || _flushing) return 0;
     _flushing = true;
     int syncedCount = 0;
+    final ackIds = <String>[];
 
     try {
       final rawList =
@@ -309,9 +330,14 @@ class UpiListenerBridge {
 
       for (final raw in rawList) {
         final item = Map<String, dynamic>.from(raw as Map);
+        final qid = item['qid'] as String?;
         final amount = (item['amount'] as num?)?.toDouble() ?? 0;
         final merchant = (item['merchant'] as String?) ?? 'UPI Payment';
-        if (amount <= 0) continue;
+
+        if (amount <= 0) {
+          if (qid != null && qid.isNotEmpty) ackIds.add(qid);
+          continue;
+        }
 
         final rawOccurred = item['occurred_at'] as String?;
         final occurredAt = rawOccurred != null
@@ -324,13 +350,21 @@ class UpiListenerBridge {
             merchant: merchant,
             payeeVpa: item['payee_vpa'] as String?,
             txType: (item['tx_type'] as String?) ?? 'expense',
+            paymentMode: _resolveModeFromItem(item),
             source: (item['source'] as String?) ?? 'upi_notification',
             utrRef: item['utr_ref'] as String?,
             rawNote: item['raw_note'] as String?,
             occurredAt: occurredAt,
           );
+          if (qid != null && qid.isNotEmpty) ackIds.add(qid);
           syncedCount++;
-        } catch (_) {}
+        } catch (_) {
+          // Server still unreachable or timed out: leave item in queue to retry later!
+        }
+      }
+
+      if (ackIds.isNotEmpty) {
+        await _channel.invokeMethod('ackPending', {'qids': ackIds});
       }
     } catch (_) {
     } finally {

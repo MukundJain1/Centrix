@@ -53,6 +53,7 @@ _AMOUNT_TOKEN_RE = re.compile(
 
 _UTR_RE = re.compile(r"\b(\d{12})\b")
 _VPA_RE = re.compile(r"([a-zA-Z0-9._-]+@[a-zA-Z0-9]+)")
+_PAREN_NAME_RE = re.compile(r"[a-zA-Z0-9._-]+@[a-zA-Z0-9]+\s*\(([^()]{2,50})\)")
 
 _CREDIT_MARKERS = (
     "upi/cr",
@@ -84,52 +85,13 @@ _ATM_OR_SELF_MARKERS = (
 )
 
 _NOISE_TOKENS = {
-    "upi",
-    "dr",
-    "cr",
-    "imps",
-    "neft",
-    "rtgs",
-    "pos",
-    "ecom",
-    "inb",
-    "mb",
-    "ach",
-    "nach",
-    "p2a",
-    "p2m",
-    "pay",
-    "payment",
-    "transfer",
-    "trf",
-    "to",
-    "by",
-    "from",
-    "txn",
-    "ref",
-    "utr",
-    "hdfc",
-    "icici",
-    "sbi",
-    "sbin",
-    "axis",
-    "utib",
-    "kotak",
-    "kkbk",
-    "idfc",
-    "yesb",
-    "okicici",
-    "okhdfcbank",
-    "oksbi",
-    "okaxis",
-    "ybl",
-    "ibl",
-    "axl",
-    "paytm",
-    "pthdfc",
-    "ptsbi",
-    "ptaxis",
-    "ptyes",
+    "upi", "dr", "cr", "imps", "neft", "rtgs", "pos", "ecom", "inb", "mb",
+    "ach", "nach", "p2a", "p2m", "pay", "payment", "transfer", "trf",
+    "to", "by", "from", "txn", "ref", "utr", "vpa", "info", "alert",
+    "credit", "debit", "credited", "debited", "bank", "a", "c", "ac",
+    "hdfc", "icici", "sbi", "sbin", "axis", "utib", "kotak", "kkbk",
+    "idfc", "yesb", "okicici", "okhdfcbank", "oksbi", "okaxis",
+    "ybl", "ibl", "axl", "paytm", "pthdfc", "ptsbi", "ptaxis", "ptyes",
 }
 
 
@@ -181,8 +143,29 @@ def parse_decimal_amount(raw: object) -> Decimal | None:
         return None
 
 
+def _vpa_to_clean_name(vpa: str | None) -> str:
+    if not vpa or "@" not in vpa:
+        return ""
+    handle = vpa.split("@", 1)[0].lower()
+    handle = re.sub(
+        r"\.(?:payu|rzp|razorpay|cashfree|bharatpe|paytm|ybl|oksbi|okicici|okaxis|okhdfcbank)$",
+        "",
+        handle,
+    )
+    handle = re.sub(r"[._-]+", " ", handle)
+    handle = re.sub(r"\d+$", "", handle).strip()
+    words = [w for w in handle.split() if w not in _NOISE_TOKENS]
+    return " ".join(words).title()
+
+
 def extract_narration_details(narration: str) -> tuple[str, str | None, str | None]:
     raw = re.sub(r"\s+", " ", narration).strip()
+    raw = re.sub(
+        r"(?i)^(?:credit|debit)\s+alert[!:\s-]*(?:₹|rs\.?|inr)?\s*[0-9,.]+\s*(?:credited|debited)\s*(?:to|from)?\s*(?:hdfc|icici|sbi|axis|kotak|idfc|yes)?\s*bank\s*a/?c\s*[x*\d]+\s*(?:on\s+\d{1,2}[-/]\d{1,2}[-/]\d{2,4})?\s*(?:from|by|to)?\s*(?:vpa\s+)?",
+        "",
+        raw,
+    ).strip()
+
     vpa_match = _VPA_RE.search(raw)
     vpa = vpa_match.group(1).lower() if vpa_match else None
 
@@ -193,6 +176,18 @@ def extract_narration_details(narration: str) -> tuple[str, str | None, str | No
     if lower.startswith("atm ") or "atm wdl" in lower or "cash withdrawal" in lower:
         return "ATM Cash Withdrawal", vpa, utr
 
+    # Check parenthesized real name right after VPA: "mom@oksbi (SUNITA JAIN)"
+    paren_match = _PAREN_NAME_RE.search(raw)
+    if paren_match:
+        p_name = re.sub(r"\s+", " ", paren_match.group(1)).strip(" .,-_")
+        p_words = [
+            w for w in p_name.split()
+            if w.lower() not in _NOISE_TOKENS and not re.fullmatch(r"\d+", w)
+        ]
+        if len(" ".join(p_words)) >= 2:
+            cleaned_p = " ".join(p_words)
+            return (cleaned_p.title() if cleaned_p.isupper() else cleaned_p)[:80], vpa, utr
+
     parts = re.split(r"[/|-]+", raw)
     candidates: list[str] = []
 
@@ -201,15 +196,14 @@ def extract_narration_details(narration: str) -> tuple[str, str | None, str | No
         if not token:
             continue
         if "@" in token:
-            handle = token.split("@", 1)[0]
-            handle = re.sub(r"[._-]+", " ", handle)
-            handle = re.sub(r"\d+$", "", handle).strip()
-            if len(handle) >= 3:
-                candidates.append(handle)
+            vpa_cand = _vpa_to_clean_name(token)
+            if len(vpa_cand) >= 2:
+                candidates.append(vpa_cand)
             continue
 
         token = re.sub(r"(?i)^pos\s+\d{4}[x*]+\d{4}\s*", "", token).strip()
         token = re.sub(r"(?i)^ecom\s+\d{4}[x*]+\d{4}\s*", "", token).strip()
+        token = token.split("(")[0].strip()
 
         if re.fullmatch(r"[\d.,:-]+", token):
             continue
@@ -234,10 +228,7 @@ def extract_narration_details(narration: str) -> tuple[str, str | None, str | No
             break
 
     if not best and vpa:
-        handle = vpa.split("@", 1)[0]
-        handle = re.sub(r"[._-]+", " ", handle)
-        handle = re.sub(r"\d+$", "", handle).strip()
-        best = handle
+        best = _vpa_to_clean_name(vpa)
 
     if not best:
         best = re.sub(r"[^a-zA-Z0-9 &._'-]", " ", raw)
@@ -550,7 +541,6 @@ def _extract_rows_from_pages(
 
         is_credit = first_tag == "cr" or any(m in lower_rest for m in _CREDIT_MARKERS)
 
-        # Use running balance comparison when available to catch unmarked deposits/credits
         if not is_credit and prev_balance is not None and cur_balance is not None:
             if cur_balance == (prev_balance + first_amt).quantize(Decimal("0.01")):
                 is_credit = True

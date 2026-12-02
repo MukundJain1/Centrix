@@ -219,6 +219,7 @@ class Transaction(Base):
     __tablename__ = "transactions"
     __table_args__ = (
         CheckConstraint("amount > 0", name="tx_amount_positive"),
+        CheckConstraint("spread_months between 1 and 24", name="tx_spread_months_range"),
         Index("ix_transactions_user_occurred", "user_id", "occurred_at"),
     )
 
@@ -234,6 +235,8 @@ class Transaction(Base):
     tx_type: Mapped[str] = mapped_column(String(16), default="expense")
     payment_mode: Mapped[str] = mapped_column(String(16), default="upi")
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_fixed_bill: Mapped[bool] = mapped_column(Boolean, default=False)
+    spread_months: Mapped[int] = mapped_column(SmallInteger, default=1)
     source: Mapped[str] = mapped_column(String(24), default="manual")
     utr_ref: Mapped[str | None] = mapped_column(String(64))
     raw_note: Mapped[str | None] = mapped_column(Text)
@@ -245,6 +248,7 @@ class MerchantRule(Base):
     __tablename__ = "merchant_rules"
     __table_args__ = (
         UniqueConstraint("user_id", "match_key", name="uq_merchant_rules_user_key"),
+        CheckConstraint("spread_months between 1 and 24", name="rule_spread_months_range"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -253,5 +257,7 @@ class MerchantRule(Base):
     )
     match_key: Mapped[str] = mapped_column(String(140))
     category: Mapped[str] = mapped_column(String(32))
+    is_fixed_bill: Mapped[bool] = mapped_column(Boolean, default=False)
+    spread_months: Mapped[int] = mapped_column(SmallInteger, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)

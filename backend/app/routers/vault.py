@@ -21,7 +21,7 @@ from ..schemas import (
     VaultEntryIn,
     VaultEntryOut,
 )
-from ..timeutil import as_utc, utcnow
+from ..timeutil import utcnow
 
 router = APIRouter(prefix="/v1/vault", tags=["vault"])
 
@@ -137,13 +137,18 @@ async def get_vault_dashboard(
             select(Transaction).where(
                 Transaction.user_id == user.id,
                 Transaction.tx_type == "expense",
+                Transaction.is_fixed_bill.is_(False),
                 Transaction.occurred_at >= today_start_utc,
                 Transaction.occurred_at < tomorrow_start_utc,
             )
         )
     ).all()
     today_spent = round(
-        sum(float(t.amount) for t in today_txs if cat_flags.get(t.category, True)),
+        sum(
+            float(t.amount) / max(1, int(t.spread_months or 1))
+            for t in today_txs
+            if cat_flags.get(t.category, True)
+        ),
         2,
     )
 

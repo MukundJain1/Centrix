@@ -35,7 +35,7 @@ class RefreshIn(BaseModel):
 class OtpSentOut(BaseModel):
     expires_in: int
     resend_in: int
-    dev_hint: str | None = None  # only in ENV=dev
+    dev_hint: str | None = None
 
 
 class RegistrationTokenOut(BaseModel):
@@ -184,6 +184,8 @@ class TransactionIn(BaseModel):
     tx_type: Literal["expense", "income", "moved"] = "expense"
     payment_mode: Literal["upi", "cash", "card", "bank"] | None = None
     note: str | None = Field(default=None, max_length=240)
+    is_fixed_bill: bool | None = None
+    spread_months: int | None = Field(default=None, ge=1, le=24)
     source: str = Field(default="manual", max_length=24)
     utr_ref: str | None = Field(default=None, max_length=64)
     raw_note: str | None = None
@@ -195,6 +197,8 @@ class TransactionUpdateIn(BaseModel):
     tx_type: Literal["expense", "income", "moved"] | None = None
     payment_mode: Literal["upi", "cash", "card", "bank"] | None = None
     note: str | None = Field(default=None, max_length=240)
+    is_fixed_bill: bool | None = None
+    spread_months: int | None = Field(default=None, ge=1, le=24)
     remember_rule: bool = True
     apply_to_past_other: bool = True
 
@@ -208,6 +212,8 @@ class TransactionOut(BaseModel):
     tx_type: str = "expense"
     payment_mode: str = "upi"
     note: str | None = None
+    is_fixed_bill: bool = False
+    spread_months: int = 1
     source: str
     utr_ref: str | None
     occurred_at: datetime
@@ -302,15 +308,16 @@ class CategorySummaryOut(BaseModel):
 
 class StatementRowPreviewOut(BaseModel):
     row_index: int
-    occurred_date: str  # YYYY-MM-DD
+    occurred_date: str
     amount: float
     merchant: str
     payee_vpa: str | None
     utr_ref: str | None
+    tx_type: str = "expense"
     suggested_category: str
     is_duplicate: bool
     raw_narration: str
-    tx_type: str = "expense"
+
 
 class StatementPreviewOut(BaseModel):
     file_name: str
@@ -328,10 +335,11 @@ class StatementConfirmRowIn(BaseModel):
     merchant: str = Field(min_length=1, max_length=120)
     payee_vpa: str | None = Field(default=None, max_length=120)
     utr_ref: str | None = Field(default=None, max_length=64)
+    tx_type: Literal["expense", "income", "moved"] = "expense"
     category: str = Field(min_length=1, max_length=32)
     raw_narration: str | None = None
     remember_category: bool = False
-    tx_type: Literal["expense", "income", "moved"] = "expense"
+
 
 class StatementConfirmIn(BaseModel):
     rows: list[StatementConfirmRowIn]
@@ -380,6 +388,11 @@ class MerchantRecategorizeIn(BaseModel):
 
 class MerchantRecategorizeOut(BaseModel):
     updated_count: int
+
+
+class BatchImportOut(BaseModel):
+    imported_count: int
+    skipped_duplicates: int
 
 
 # -------------------------------------------------------- category budgets
@@ -452,7 +465,7 @@ class SavingsGoalOut(BaseModel):
     saved_amount: float
     remaining_amount: float
     progress_pct: int
-    milestone_reached: int  # 0, 25, 50, 75, or 100
+    milestone_reached: int
     target_date: date | None
     days_left: int | None
     required_daily_pace: float | None
@@ -494,7 +507,3 @@ class VaultDashboardOut(BaseModel):
     today_already_locked: float
     goals: list[SavingsGoalOut]
     recent_entries: list[VaultEntryOut]
-
-class BatchImportOut(BaseModel):
-    imported_count: int
-    skipped_duplicates: int

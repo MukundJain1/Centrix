@@ -36,6 +36,8 @@ class Expense {
     this.txType = 'expense',
     this.paymentMode = 'upi',
     this.note,
+    this.isFixedBill = false,
+    this.spreadMonths = 1,
     this.payeeVpa,
     this.source = 'manual',
     this.utrRef,
@@ -50,6 +52,8 @@ class Expense {
   final String txType; // 'expense' | 'income' | 'moved'
   final String paymentMode; // 'upi' | 'cash' | 'card' | 'bank'
   final String? note;
+  final bool isFixedBill;
+  final int spreadMonths;
   final String? payeeVpa;
   final String source;
   final String? utrRef;
@@ -58,6 +62,15 @@ class Expense {
   bool get isIncome => txType == 'income';
   bool get isMoved => txType == 'moved';
   bool get isExpense => txType == 'expense';
+
+  /// Amount that affects Today's daily allowance & Vault surplus:
+  /// - ₹0 if marked "Already in Baseline" (`isFixedBill`)
+  /// - `amount / spreadMonths` if split across multiple months (e.g. ₹899 / 3 = ₹299.67)
+  double get dailyBudgetImpact {
+    if (!isExpense || isFixedBill) return 0.0;
+    final div = spreadMonths > 1 ? spreadMonths : 1;
+    return amount / div;
+  }
 
   String get paymentModeLabel {
     switch (paymentMode) {
@@ -81,6 +94,8 @@ class Expense {
     String? txType,
     String? paymentMode,
     String? note,
+    bool? isFixedBill,
+    int? spreadMonths,
     String? payeeVpa,
     String? source,
     String? utrRef,
@@ -95,6 +110,8 @@ class Expense {
       txType: txType ?? this.txType,
       paymentMode: paymentMode ?? this.paymentMode,
       note: note ?? this.note,
+      isFixedBill: isFixedBill ?? this.isFixedBill,
+      spreadMonths: spreadMonths ?? this.spreadMonths,
       payeeVpa: payeeVpa ?? this.payeeVpa,
       source: source ?? this.source,
       utrRef: utrRef ?? this.utrRef,
@@ -116,6 +133,8 @@ class Expense {
       txType: (json['tx_type'] as String?) ?? 'expense',
       paymentMode: (json['payment_mode'] as String?) ?? 'upi',
       note: json['note'] as String?,
+      isFixedBill: (json['is_fixed_bill'] as bool?) ?? false,
+      spreadMonths: (json['spread_months'] as num?)?.toInt() ?? 1,
       payeeVpa: json['payee_vpa'] as String?,
       source: (json['source'] as String?) ?? 'manual',
       utrRef: json['utr_ref'] as String?,

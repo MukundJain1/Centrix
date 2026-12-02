@@ -24,11 +24,15 @@ class ExpenseRepository extends ChangeNotifier {
     final todayExpenseList = on(now)
         .where(
           (e) =>
-              e.isExpense && ExpenseCategories.countsAsExpense(e.category),
+              e.isExpense &&
+              !e.isFixedBill &&
+              ExpenseCategories.countsAsExpense(e.category),
         )
         .toList();
-    final todayTotal =
-        todayExpenseList.fold<double>(0, (sum, e) => sum + e.amount);
+    final todayTotal = todayExpenseList.fold<double>(
+      0,
+      (sum, e) => sum + e.dailyBudgetImpact,
+    );
     UpiListenerBridge.instance.syncDailyProgress(
       todaySpent: todayTotal,
       todayCount: todayExpenseList.length,
@@ -46,9 +50,7 @@ class ExpenseRepository extends ChangeNotifier {
       _loaded = true;
       _syncTodayToNative();
       notifyListeners();
-    } catch (_) {
-      // Keep existing in-memory list if offline.
-    }
+    } catch (_) {}
   }
 
   // --------------------------------------------------- Category Management
@@ -358,6 +360,8 @@ class ExpenseRepository extends ChangeNotifier {
     String txType = 'expense',
     String? paymentMode,
     String? note,
+    bool? isFixedBill,
+    int? spreadMonths,
     String source = 'manual',
     String? utrRef,
     String? rawNote,
@@ -374,6 +378,8 @@ class ExpenseRepository extends ChangeNotifier {
         'tx_type': txType,
         if (paymentMode != null) 'payment_mode': paymentMode,
         if (note != null && note.trim().isNotEmpty) 'note': note.trim(),
+        if (isFixedBill != null) 'is_fixed_bill': isFixedBill,
+        if (spreadMonths != null) 'spread_months': spreadMonths,
         'source': source,
         'utr_ref': utrRef,
         'raw_note': rawNote,
@@ -393,10 +399,51 @@ class ExpenseRepository extends ChangeNotifier {
     return saved;
   }
 
+  Future<void> updateTransactionDetails(
+    Expense expense, {
+    String? category,
+    String? txType,
+    String? paymentMode,
+    bool? isFixedBill,
+    int? spreadMonths,
+    bool rememberRule = false,
+  }) async {
+    final id = expense.id;
+    if (id == null) return;
+
+    final body = await _api.send(
+      'PATCH',
+      '/v1/transactions/$id',
+      data: {
+        if (category != null) 'category': category,
+        if (txType != null) 'tx_type': txType,
+        if (paymentMode != null) 'payment_mode': paymentMode,
+        if (isFixedBill != null) 'is_fixed_bill': isFixedBill,
+        if (spreadMonths != null) 'spread_months': spreadMonths,
+        'remember_rule': rememberRule,
+        'apply_to_past_other': rememberRule,
+      },
+    ) as Map<String, dynamic>;
+
+    final updated = Expense.fromJson(body);
+    final idx = _expenses.indexWhere((e) => e.id == id);
+    if (idx >= 0) {
+      _expenses[idx] = updated;
+    }
+    if (rememberRule) {
+      await load(force: true);
+    } else {
+      _syncTodayToNative();
+      notifyListeners();
+    }
+  }
+
   Future<void> recategorize(
     Expense expense,
     String newCategory, {
     bool rememberRule = true,
+    bool? isFixedBill,
+    int? spreadMonths,
   }) async {
     final id = expense.id;
     if (id == null) return;
@@ -406,6 +453,8 @@ class ExpenseRepository extends ChangeNotifier {
       '/v1/transactions/$id',
       data: {
         'category': newCategory,
+        if (isFixedBill != null) 'is_fixed_bill': isFixedBill,
+        if (spreadMonths != null) 'spread_months': spreadMonths,
         'remember_rule': rememberRule,
         'apply_to_past_other': rememberRule,
       },
@@ -502,6 +551,8 @@ class ExpenseRepository extends ChangeNotifier {
       txType: expense.txType,
       paymentMode: expense.paymentMode,
       note: expense.note,
+      isFixedBill: expense.isFixedBill,
+      spreadMonths: expense.spreadMonths,
       source: expense.source,
       utrRef: expense.utrRef,
       occurredAt: expense.date,
@@ -533,7 +584,9 @@ class ExpenseRepository extends ChangeNotifier {
   double totalOn(DateTime day) => on(day)
       .where(
         (e) =>
-            e.isExpense && ExpenseCategories.countsAsExpense(e.category),
+            e.isExpense &&
+            !e.isFixedBill &&
+            ExpenseCategories.countsAsExpense(e.category),
       )
-      .fold<double>(0, (sum, e) => sum + e.amount);
+      .fold<double>(0, (sum, e) => sum + e.dailyBudgetImpact);
 }

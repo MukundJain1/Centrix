@@ -513,7 +513,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
               ),
               if (report.byNonExpenseCategory.isNotEmpty)
                 SummaryCard(
-                  title: 'Transfers & Non-Expenses',
+                  title: 'Baseline Bills & Transfers',
                   trailing: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 8,
@@ -524,7 +524,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       borderRadius: BorderRadius.circular(8),
                     ),
                     child: const Text(
-                      'Excluded from spend',
+                      'Excluded from daily spend',
                       style: TextStyle(
                         color: AppColors.warning,
                         fontSize: 11,
@@ -536,7 +536,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '${_fmt(s, report.nonExpenseTotal)} transferred across ${report.nonExpenseCount} ${report.nonExpenseCount == 1 ? 'transaction' : 'transactions'} — kept out of your daily budget burn.',
+                        '${_fmt(s, report.nonExpenseTotal)} across ${report.nonExpenseCount} ${report.nonExpenseCount == 1 ? 'payment' : 'payments'} (fixed Baseline bills & transfers) — recorded without inflating your daily budget burn.',
                         style: const TextStyle(
                           color: AppColors.textMuted,
                           fontSize: 12.5,
@@ -552,7 +552,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                             RankedItem(
                               label: c.key,
                               subtitle:
-                                  '${c.count} ${c.count == 1 ? 'transfer' : 'transfers'} · avg ${_fmt(s, c.avgAmount)}',
+                                  '${c.count} ${c.count == 1 ? 'payment' : 'payments'} · avg ${_fmt(s, c.avgAmount)}',
                               value: c.amount,
                               color: ExpenseCategories.of(c.key).color,
                               icon: ExpenseCategories.of(c.key).icon,
@@ -642,7 +642,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                 ),
               if (report.byNonExpenseMerchant.isNotEmpty)
                 SummaryCard(
-                  title: 'Top transfer recipients',
+                  title: 'Top Baseline bills & recipients',
                   trailing: const Text(
                     'Tap to recategorize',
                     style: TextStyle(
@@ -659,7 +659,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                         RankedItem(
                           label: m.key,
                           subtitle:
-                              '${m.count} ${m.count == 1 ? 'transfer' : 'transfers'} · avg ${_fmt(s, m.avgAmount)}',
+                              '${m.count} ${m.count == 1 ? 'payment' : 'payments'} · avg ${_fmt(s, m.avgAmount)}',
                           value: m.amount,
                           color: AppColors.warning,
                           onTap: () => showMerchantRecategorizeSheet(
@@ -794,7 +794,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Plus ${_fmt(s, report.nonExpenseTotal)} in non-expense transfers · Total outflow ${_fmt(s, report.totalOutflow)}',
+                      'Plus ${_fmt(s, report.nonExpenseTotal)} in Baseline bills & transfers · Total outflow ${_fmt(s, report.totalOutflow)}',
                       style: const TextStyle(
                         color: AppColors.textMuted,
                         fontSize: 12,
@@ -947,7 +947,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
       lines.add(
         _InsightLine(
           Icons.swap_horiz_rounded,
-          '${topTransferCat.key} accounts for ${_fmt(s, topTransferCat.amount)} (${topTransferCat.sharePct}% of your non-expense transfers).',
+          '${topTransferCat.key} accounts for ${_fmt(s, topTransferCat.amount)} (${topTransferCat.sharePct}% of your Baseline bills & transfers).',
         ),
       );
     }

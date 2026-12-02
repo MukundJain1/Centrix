@@ -6,11 +6,6 @@ import '../config/app_config.dart';
 import 'api_exception.dart';
 import 'token_store.dart';
 
-/// One place for all HTTP calls.
-///  - adds the access token to every request
-///  - when it has expired, silently swaps the refresh token for a new pair
-///    and retries the request once
-///  - turns every failure into an [ApiException]
 class ApiClient {
   ApiClient._() {
     _dio.interceptors.add(
@@ -18,7 +13,9 @@ class ApiClient {
         onRequest: (options, handler) async {
           if (options.extra['noAuth'] != true) {
             final token = await TokenStore.instance.access();
-            if (token != null) options.headers['Authorization'] = 'Bearer $token';
+            if (token != null && token.isNotEmpty) {
+              options.headers['Authorization'] = 'Bearer $token';
+            }
           }
           handler.next(options);
         },
@@ -26,13 +23,16 @@ class ApiClient {
           final request = error.requestOptions;
           final canRetry = error.response?.statusCode == 401 &&
               request.extra['noAuth'] != true &&
-              request.extra['retried'] != true;
+              request.extra['retried'] != true &&
+              request.data is! FormData;
 
           if (canRetry) {
             if (await _refreshTokens()) {
               request.extra['retried'] = true;
               final token = await TokenStore.instance.access();
-              request.headers['Authorization'] = 'Bearer $token';
+              if (token != null && token.isNotEmpty) {
+                request.headers['Authorization'] = 'Bearer $token';
+              }
               try {
                 return handler.resolve(await _dio.fetch<dynamic>(request));
               } on DioException catch (retryError) {
@@ -49,8 +49,6 @@ class ApiClient {
 
   static final ApiClient instance = ApiClient._();
 
-  // A free server (Render) can need about a minute to wake up, hence the
-  // long timeouts.
   final Dio _dio = Dio(
     BaseOptions(
       baseUrl: AppConfig.apiBaseUrl,
@@ -60,8 +58,6 @@ class ApiClient {
     ),
   );
 
-  /// Set this (e.g. in main.dart) to send the user back to the sign-in
-  /// screen when the refresh token no longer works.
   void Function()? onSessionExpired;
 
   Future<bool>? _refreshing;
@@ -71,7 +67,7 @@ class ApiClient {
 
   Future<bool> _doRefresh() async {
     final refresh = await TokenStore.instance.refresh();
-    if (refresh == null) return false;
+    if (refresh == null || refresh.isEmpty) return false;
     try {
       final res = await _dio.post<dynamic>(
         '/v1/auth/refresh',
@@ -90,13 +86,26 @@ class ApiClient {
     }
   }
 
-  /// [auth] false = do not send the token (login, OTP, register).
   Future<dynamic> send(
     String method,
     String path, {
     Object? data,
     bool auth = true,
   }) async {
+    if (auth) {
+      final token = await TokenStore.instance.access();
+      if (token == null || token.isEmpty) {
+        final refreshed = await _refreshTokens();
+        if (!refreshed) {
+          onSessionExpired?.call();
+          throw ApiException(
+            statusCode: 401,
+            code: 'UNAUTHORIZED',
+            message: 'Session expired. Please sign in again.',
+          );
+        }
+      }
+    }
     try {
       final res = await _dio.request<dynamic>(
         path,
@@ -109,7 +118,6 @@ class ApiClient {
     }
   }
 
-  /// Uploads a binary file using multipart/form-data.
   Future<dynamic> uploadFile(
     String path, {
     required Uint8List bytes,

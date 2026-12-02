@@ -9,8 +9,6 @@ import '../expense.dart';
 import '../expense_repository.dart';
 import 'create_category_sheet.dart';
 
-/// Opens the Quick Log manual entry bottom sheet (+ button) supporting
-/// Spend, Income, and Moved (self-transfer) with payment modes & notes.
 Future<Expense?> showQuickLogSheet(
   BuildContext context, {
   String initialType = 'expense',
@@ -48,6 +46,8 @@ class _QuickLogSheetState extends State<_QuickLogSheet> {
   late String _txType = widget.initialType;
   String _paymentMode = 'cash';
   String _selectedCategory = 'Food';
+  bool _isFixedBill = false;
+  int _spreadMonths = 1;
   late DateTime _selectedDate = widget.initialDate ?? DateTime.now();
   bool _saving = false;
 
@@ -67,9 +67,13 @@ class _QuickLogSheetState extends State<_QuickLogSheet> {
       if (next == 'income') {
         _paymentMode = 'bank';
         _selectedCategory = 'Other';
+        _isFixedBill = false;
+        _spreadMonths = 1;
       } else if (next == 'moved') {
         _paymentMode = 'bank';
         _selectedCategory = 'Friends & Family';
+        _isFixedBill = false;
+        _spreadMonths = 1;
       } else {
         _paymentMode = 'cash';
         _selectedCategory = 'Food';
@@ -144,6 +148,8 @@ class _QuickLogSheetState extends State<_QuickLogSheet> {
         txType: _txType,
         paymentMode: _paymentMode,
         note: _noteCtrl.text.trim(),
+        isFixedBill: _txType == 'expense' ? _isFixedBill : false,
+        spreadMonths: _txType == 'expense' ? _spreadMonths : 1,
         source: 'manual',
         occurredAt: _selectedDate,
       );
@@ -368,7 +374,7 @@ class _QuickLogSheetState extends State<_QuickLogSheet> {
                         ? 'Source (e.g. Salary, Refund, Freelance)'
                         : _txType == 'moved'
                             ? 'Transfer label (e.g. HDFC to SBI, ATM Cash)'
-                            : 'Where did you pay? (e.g. Chai Point, Auto)',
+                            : 'Where did you pay? (e.g. Rent, Jio Pack, Chai)',
                     hintStyle: const TextStyle(
                       color: AppColors.textMuted,
                       fontSize: 13.5,
@@ -517,6 +523,53 @@ class _QuickLogSheetState extends State<_QuickLogSheet> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 12),
+                  // Compact 1-tap chips for Already in Baseline & Split Across Months
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilterChip(
+                        avatar: Icon(
+                          Icons.check_circle_outline_rounded,
+                          size: 15,
+                          color: _isFixedBill
+                              ? AppColors.background
+                              : AppColors.secondaryAccent,
+                        ),
+                        label: const Text('Already in Baseline'),
+                        selected: _isFixedBill,
+                        showCheckmark: false,
+                        onSelected: (v) => setState(() => _isFixedBill = v),
+                        backgroundColor: AppColors.inputSurface,
+                        selectedColor: AppColors.secondaryAccent,
+                        labelStyle: TextStyle(
+                          color: _isFixedBill
+                              ? AppColors.background
+                              : AppColors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                          fontSize: 12,
+                        ),
+                      ),
+                      for (final m in const [3, 4, 6, 12])
+                        ChoiceChip(
+                          label: Text('Split ${m}m'),
+                          selected: _spreadMonths == m,
+                          showCheckmark: false,
+                          onSelected: (sel) =>
+                              setState(() => _spreadMonths = sel ? m : 1),
+                          backgroundColor: AppColors.inputSurface,
+                          selectedColor: AppColors.primaryAccent,
+                          labelStyle: TextStyle(
+                            color: _spreadMonths == m
+                                ? AppColors.background
+                                : AppColors.textMuted,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 12,
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
                 const SizedBox(height: 14),
                 TextField(
@@ -532,7 +585,7 @@ class _QuickLogSheetState extends State<_QuickLogSheet> {
                       size: 18,
                       color: AppColors.textMuted,
                     ),
-                    hintText: 'Add a note (optional, e.g. Split with friends)',
+                    hintText: 'Add a note (optional, e.g. 3-month recharge)',
                     hintStyle: const TextStyle(
                       color: AppColors.textMuted,
                       fontSize: 13,

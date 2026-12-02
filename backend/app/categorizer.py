@@ -32,224 +32,87 @@ _KEYWORD_MAP: list[tuple[str, tuple[str, ...]]] = [
     (
         "Entertainment",
         (
-            "bookmyshow",
-            "pvr",
-            "inox",
-            "cinepolis",
-            "cinema",
-            "movie",
-            "multiplex",
-            "district",
-            "paytm insider",
-            "steam",
-            "playstation",
-            "xbox",
-            "gaming",
-            "wonderla",
-            "imagica",
-            "bowling",
-            "arcade",
+            "bookmyshow", "pvr", "inox", "cinepolis", "cinema", "movie",
+            "multiplex", "district", "paytm insider", "steam", "playstation",
+            "xbox", "gaming", "wonderla", "imagica", "bowling", "arcade",
         ),
     ),
     (
         "Laundry",
         (
-            "laundry",
-            "dry clean",
-            "dryclean",
-            "uclean",
-            "tumbledry",
-            "wash",
-            "ironing",
-            "dhobi",
-            "fabrico",
-            "pressto",
+            "laundry", "dry clean", "dryclean", "uclean", "tumbledry",
+            "wash", "ironing", "dhobi", "fabrico", "pressto",
         ),
     ),
     (
         "Subscriptions",
         (
-            "netflix",
-            "spotify",
-            "youtube",
-            "primevideo",
-            "amazon prime",
-            "hotstar",
-            "jiohotstar",
-            "disney",
-            "sonyliv",
-            "zee5",
-            "apple.com/bill",
-            "google play",
-            "chatgpt",
-            "openai",
-            "claude",
-            "icloud",
-            "canva",
+            "netflix", "spotify", "youtube", "primevideo", "amazon prime",
+            "hotstar", "jiohotstar", "disney", "sonyliv", "zee5",
+            "apple.com/bill", "google play", "chatgpt", "openai", "claude",
+            "icloud", "canva",
         ),
     ),
     (
         "Gym",
         (
-            "gym",
-            "cult",
-            "cultfit",
-            "fitpass",
-            "fitness",
-            "crossfit",
-            "yoga",
-            "pilates",
+            "gym", "cult", "cultfit", "fitpass", "fitness", "crossfit",
+            "yoga", "pilates",
         ),
     ),
     (
         "Food",
         (
-            "zomato",
-            "swiggy",
-            "blinkit",
-            "zepto",
-            "instamart",
-            "bigbasket",
-            "dominos",
-            "pizza",
-            "mcdonald",
-            "kfc",
-            "burger",
-            "subway",
-            "starbucks",
-            "cafe",
-            "coffee",
-            "chai",
-            "tea",
-            "bakery",
-            "tiffin",
-            "biryani",
-            "restaurant",
-            "dhaba",
-            "bistro",
-            "kitchen",
-            "sweet",
-            "mithai",
-            "juice",
-            "eatsure",
-            "behrouz",
-            "faasos",
-            "udupi",
-            "dosa",
-            "idli",
+            "zomato", "swiggy", "blinkit", "zepto", "instamart", "bigbasket",
+            "dominos", "pizza", "mcdonald", "kfc", "burger", "subway",
+            "starbucks", "cafe", "coffee", "chai", "tea", "bakery", "tiffin",
+            "biryani", "restaurant", "dhaba", "bistro", "kitchen", "sweet",
+            "mithai", "juice", "eatsure", "behrouz", "faasos", "udupi",
+            "dosa", "idli",
         ),
     ),
     (
         "Fuel",
         (
-            "indianoil",
-            "indian oil",
-            "bpcl",
-            "bharat petroleum",
-            "hpcl",
-            "hindustan petroleum",
-            "shell",
-            "nayara",
-            "petrol",
-            "diesel",
-            "fuel",
-            "cng",
-            "fastag",
+            "indianoil", "indian oil", "bpcl", "bharat petroleum", "hpcl",
+            "hindustan petroleum", "shell", "nayara", "petrol", "diesel",
+            "fuel", "cng", "fastag",
         ),
     ),
     (
         "Transport",
         (
-            "uber",
-            "ola",
-            "rapido",
-            "namma yatri",
-            "indrive",
-            "metro",
-            "bmrcl",
-            "dmrc",
-            "irctc",
-            "redbus",
-            "abhibus",
-            "makemytrip",
-            "goibibo",
-            "indigo",
-            "air india",
-            "akasa",
-            "cab",
-            "railway",
+            "uber", "ola", "rapido", "namma yatri", "indrive", "metro",
+            "bmrcl", "dmrc", "irctc", "redbus", "abhibus", "makemytrip",
+            "goibibo", "indigo", "air india", "akasa", "cab", "railway",
             "parking",
         ),
     ),
     (
         "Bills",
         (
-            "airtel",
-            "jio",
-            "vodafone",
-            "bsnl",
-            "bescom",
-            "tsspdcl",
-            "tgspdcl",
-            "mahavitaran",
-            "tata power",
-            "adani electricity",
-            "electricity",
-            "broadband",
-            "act fibernet",
-            "hathway",
-            "gas",
-            "igl",
-            "mgl",
-            "water",
-            "lic",
-            "insurance",
-            "postpaid",
-            "dth",
+            "airtel", "jio", "vodafone", "bsnl", "bescom", "tsspdcl",
+            "tgspdcl", "mahavitaran", "tata power", "adani electricity",
+            "electricity", "broadband", "act fibernet", "hathway", "gas",
+            "igl", "mgl", "water", "lic", "insurance", "postpaid", "dth",
             "tata play",
         ),
     ),
     (
         "Shopping",
         (
-            "amazon",
-            "flipkart",
-            "myntra",
-            "ajio",
-            "zudio",
-            "trent",
-            "dmart",
-            "reliance",
-            "smart bazaar",
-            "croma",
-            "vijay sales",
-            "decathlon",
-            "nykaa",
-            "meesho",
-            "lenskart",
-            "ikea",
-            "westside",
+            "amazon", "flipkart", "myntra", "ajio", "zudio", "trent",
+            "dmart", "reliance", "smart bazaar", "croma", "vijay sales",
+            "decathlon", "nykaa", "meesho", "lenskart", "ikea", "westside",
             "pantaloons",
         ),
     ),
     (
         "Health",
         (
-            "pharmacy",
-            "medplus",
-            "apollo",
-            "1mg",
-            "pharmeasy",
-            "netmeds",
-            "hospital",
-            "clinic",
-            "diagnostic",
-            "thyrocare",
-            "lal path",
-            "dental",
-            "chemist",
-            "medical",
-            "health",
+            "pharmacy", "medplus", "apollo", "1mg", "pharmeasy", "netmeds",
+            "hospital", "clinic", "diagnostic", "thyrocare", "lal path",
+            "dental", "chemist", "medical", "health",
         ),
     ),
 ]
@@ -266,7 +129,6 @@ _ATM_OR_SELF_KEYWORDS = (
 
 
 def classify_income_label(searchable: str) -> str:
-    """Returns a clear income sub-label for credited money."""
     s = searchable.lower()
     if any(k in s for k in ("salary", "payroll", "stipend", "wages")):
         return "Salary"
@@ -302,7 +164,6 @@ def build_rule_keys(normalized_payee: str, payee_vpa: str | None) -> list[str]:
 async def get_user_category_state(
     session: AsyncSession, user_id: uuid.UUID
 ) -> tuple[dict[str, bool], dict[str, str]]:
-    """Returns ({active_category_name: counts_as_expense}, {builtin_key: active_name})."""
     rows = (
         await session.scalars(
             select(CustomCategory).where(CustomCategory.user_id == user_id)
@@ -340,6 +201,32 @@ async def get_user_category_flags(
     return flags
 
 
+async def lookup_merchant_rule_prefs(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    normalized_payee: str,
+    payee_vpa: str | None,
+) -> tuple[bool, int]:
+    """Returns saved (is_fixed_bill, spread_months) for this payee if a rule exists."""
+    keys = build_rule_keys(normalized_payee, payee_vpa)
+    if not keys:
+        return False, 1
+    rows = (
+        await session.scalars(
+            select(MerchantRule).where(
+                MerchantRule.user_id == user_id,
+                MerchantRule.match_key.in_(keys),
+            )
+        )
+    ).all()
+    by_key = {r.match_key: r for r in rows}
+    for key in keys:
+        if key in by_key:
+            r = by_key[key]
+            return bool(r.is_fixed_bill), max(1, int(r.spread_months or 1))
+    return False, 1
+
+
 async def classify_payee(
     session: AsyncSession,
     user_id: uuid.UUID,
@@ -350,7 +237,6 @@ async def classify_payee(
     tx_type: str = "expense",
     raw_note: str | None = None,
 ) -> tuple[str, str, str | None, str]:
-    """Returns (category, normalized_payee, normalized_vpa, resolved_tx_type)."""
     norm_name = normalize_payee(merchant)
     norm_vpa = normalize_vpa(payee_vpa)
     keys = build_rule_keys(norm_name, norm_vpa)
@@ -359,17 +245,14 @@ async def classify_payee(
 
     searchable = f"{norm_name} {norm_vpa or ''} {(raw_note or '').lower()}".strip()
 
-    # 1. Credited money (Income) gets classified into Salary / Refund / Cashback / Payback & Family
     if tx_type == "income":
         income_cat = classify_income_label(searchable)
         return income_cat, norm_name, norm_vpa, "income"
 
-    # 2. ATM cash withdrawals & self-transfers are 'moved' (withdrawn to cash, not spent yet)
     if tx_type == "moved" or any(kw in searchable for kw in _ATM_OR_SELF_KEYWORDS):
         family_cat = b_map.get("Friends & Family", "Friends & Family")
         return family_cat, norm_name, norm_vpa, "moved"
 
-    # 3. Saved user merchant rule
     if keys:
         rows = (
             await session.scalars(
@@ -384,7 +267,6 @@ async def classify_payee(
             if key in by_key and by_key[key] in valid_set:
                 return by_key[key], norm_name, norm_vpa, "expense"
 
-    # 4. Keyword match for Indian merchants
     for category, keywords in _KEYWORD_MAP:
         for kw in keywords:
             if kw in searchable:
@@ -401,6 +283,8 @@ async def save_merchant_rule(
     payee_vpa: str | None,
     category: str,
     allowed_categories: set[str] | None = None,
+    is_fixed_bill: bool | None = None,
+    spread_months: int | None = None,
 ) -> None:
     valid_set = allowed_categories if allowed_categories is not None else VALID_CATEGORIES
     if category not in valid_set:
@@ -408,6 +292,12 @@ async def save_merchant_rule(
     keys = build_rule_keys(normalized_payee, payee_vpa)
     now = utcnow()
     for key in keys:
+        update_vals: dict[str, object] = {"category": category, "updated_at": now}
+        if is_fixed_bill is not None:
+            update_vals["is_fixed_bill"] = is_fixed_bill
+        if spread_months is not None:
+            update_vals["spread_months"] = max(1, min(24, spread_months))
+
         stmt = (
             pg_insert(MerchantRule)
             .values(
@@ -415,12 +305,14 @@ async def save_merchant_rule(
                 user_id=user_id,
                 match_key=key,
                 category=category,
+                is_fixed_bill=bool(is_fixed_bill) if is_fixed_bill is not None else False,
+                spread_months=max(1, min(24, spread_months)) if spread_months is not None else 1,
                 created_at=now,
                 updated_at=now,
             )
             .on_conflict_do_update(
                 constraint="uq_merchant_rules_user_key",
-                set_={"category": category, "updated_at": now},
+                set_=update_vals,
             )
         )
         await session.execute(stmt)
