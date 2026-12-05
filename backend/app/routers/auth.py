@@ -70,6 +70,14 @@ def _clean_text(value: str | None) -> str | None:
     return trimmed if trimmed else None
 
 
+@router.post("/phone-available", status_code=204)
+async def check_phone_available(body: PhoneIn, session: AsyncSession = Depends(get_session)):
+    """Checks whether a number is unregistered before sending a Firebase OTP."""
+    phone = normalize_phone(body.dial_code, body.phone, body.country_iso)
+    if await session.scalar(select(User.id).where(User.phone_e164 == phone)):
+        raise ApiError(409, "PHONE_EXISTS", "This number is already registered. Please sign in.")
+    return Response(status_code=204)
+
 # ------------------------------------------------------------ OTP: send
 
 @router.post("/otp/send", response_model=OtpSentOut)
