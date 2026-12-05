@@ -12,7 +12,6 @@ from ..models import BaselineCategory, BaselineItem, User, UserProfile
 from ..schemas import BaselineIn, BaselineOut, CategoryOut, CycleIn, ItemOut, MeOut
 from ..services import build_me
 from ..timeutil import utcnow
-
 router = APIRouter(prefix="/v1", tags=["baseline"])
 
 TWO_PLACES = Decimal("0.01")
@@ -100,17 +99,33 @@ async def put_baseline(
             else:
                 expenses += item.amount
 
+    # surplus = (income - expenses).quantize(TWO_PLACES)
+    # profile.currency = body.currency
+    # profile.monthly_surplus = surplus
+    # if profile.baseline_completed_at is None:
+    #     profile.baseline_completed_at = utcnow()
+
+    # # Before the cycle step is done, the daily budget is simply surplus / days.
+    # # After that, the payday-based budget (PUT /v1/cycle) stays in charge.
+    # if profile.cycle_completed_at is None:
+    #     per_day = surplus / days_in_month(date.today()) if surplus > 0 else Decimal("0")
+    #     profile.daily_limit = per_day.quantize(TWO_PLACES)
+    # today = date.today()
+    # days_in_month = calendar.monthrange(today.year, today.month)[1]
+
+    # if monthly_surplus > 0:
+    #     profile.daily_limit = round(monthly_surplus / days_in_month, 2)
+    # await session.commit()
+    # return await _load_baseline(session, user, profile)
     surplus = (income - expenses).quantize(TWO_PLACES)
     profile.currency = body.currency
     profile.monthly_surplus = surplus
     if profile.baseline_completed_at is None:
         profile.baseline_completed_at = utcnow()
 
-    # Before the cycle step is done, the daily budget is simply surplus / days.
-    # After that, the payday-based budget (PUT /v1/cycle) stays in charge.
-    if profile.cycle_completed_at is None:
-        per_day = surplus / days_in_month(date.today()) if surplus > 0 else Decimal("0")
-        profile.daily_limit = per_day.quantize(TWO_PLACES)
+    # Always recalculate daily_limit from the updated baseline surplus.
+    per_day = surplus / days_in_month(date.today()) if surplus > 0 else Decimal("0")
+    profile.daily_limit = per_day.quantize(TWO_PLACES)
 
     await session.commit()
     return await _load_baseline(session, user, profile)

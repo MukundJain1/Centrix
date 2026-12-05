@@ -1,7 +1,20 @@
 import math
 import uuid
 from datetime import timedelta
-
+from ..firebase_auth import verify_firebase_phone_token
+from ..schemas import (
+    AuthOut,
+    FirebaseVerifyIn,
+    LoginIn,
+    MeOut,
+    OtpSentOut,
+    OtpVerifyIn,
+    PhoneIn,
+    ProfileUpdateIn,
+    RefreshIn,
+    RegisterIn,
+    RegistrationTokenOut,
+)
 from fastapi import APIRouter, Depends, Response
 from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import func, select, update
@@ -347,3 +360,34 @@ async def check_pin(
     user.locked_until = None
     await session.commit()
     return PinVerifyOut(verified=True)
+
+@router.post("/otp/firebase-verify", response_model=RegistrationTokenOut)
+async def verify_firebase_otp(
+    body: FirebaseVerifyIn,
+    session: AsyncSession = Depends(get_session),
+):
+    """Verifies a Firebase Phone Auth ID token and returns a registration_token for /register."""
+    phone = await run_in_threadpool(verify_firebase_phone_token, body.id_token)
+    now = utcnow()
+
+    if await session.scalar(select(User.id).where(User.phone_e164 == phone)):
+        raise ApiError(409, "PHONE_EXISTS", "This number is already registered. Please sign in.")
+
+    challenge_id = uuid.uuid4()
+    minutes = settings.registration_token_minutes
+    session.add(
+        OtpChallenge(
+            id=challenge_id,
+            phone_e164=phone,
+            country_iso=body.country_iso.upper(),
+            code_hash="firebase_verified",
+            expires_at=now + timedelta(minutes=minutes),
+            verified_at=now,
+        )
+    )
+    await session.commit()
+
+    return RegistrationTokenOut(
+        registration_token=create_token(str(challenge_id), "register", minutes),
+        expires_in=minutes * 60,
+    )

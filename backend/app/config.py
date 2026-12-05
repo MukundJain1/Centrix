@@ -3,7 +3,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
-
+    firebase_credentials_json: str | None = None
     env: str = "dev"  # dev | prod
     database_url: str = "sqlite+aiosqlite:///./dev.db"
     auto_create_tables: bool = False

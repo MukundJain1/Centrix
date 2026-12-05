@@ -491,6 +491,9 @@ class VaultEntryOut(BaseModel):
     occurred_date: date
     created_at: datetime
 
+class FirebaseVerifyIn(BaseModel):
+    id_token: str
+    country_iso: str = "IN"
 
 class VaultEntryActionOut(BaseModel):
     entry: VaultEntryOut
