@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../core/network/api_exception.dart';
 import '../../core/theme/colors.dart';
 import '../../core/utils/app_snackbar.dart';
+import '../../core/widgets/ios_kit.dart';
 import '../../core/widgets/themed_date_picker.dart';
 import '../auth/data/auth_models.dart';
 import '../auth/data/auth_repository.dart';
@@ -19,6 +20,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   final _nameController = TextEditingController();
   final _ageController = TextEditingController();
   final _occupationController = TextEditingController();
+  final ScrollController _scroll = ScrollController();
 
   DateTime? _dob;
   String? _selectedGender;
@@ -54,11 +56,16 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   @override
   void dispose() {
+    _scroll.dispose();
     _nameController.dispose();
     _ageController.dispose();
     _occupationController.dispose();
     super.dispose();
   }
+
+  // =========================================================================
+  //  LOGIC (unchanged behaviour)
+  // =========================================================================
 
   void _applyUser(MeModel user) {
     _nameController.text = user.fullName ?? '';
@@ -126,6 +133,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
     final ageValidation = _validateAge(_ageController.text);
     if (ageValidation != null) {
+      HapticFeedback.heavyImpact();
       setState(() => _ageError = ageValidation);
       return;
     }
@@ -143,6 +151,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
         occupation: _occupationController.text.trim(),
       );
       if (!mounted) return;
+      HapticFeedback.mediumImpact();
       Navigator.pop(context, true);
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -155,256 +164,127 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final hPad = MediaQuery.sizeOf(context).width < 360 ? 16.0 : 24.0;
+  // =========================================================================
+  //  UI
+  // =========================================================================
 
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        iconTheme: const IconThemeData(color: AppColors.primaryAccent),
-      ),
-      body: _loading
-          ? const Center(
-              child: CircularProgressIndicator(color: AppColors.primaryAccent),
-            )
-          : SafeArea(
-              child: Column(
-                children: [
-                  Expanded(
-                    child: Align(
-                      alignment: Alignment.topCenter,
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 560),
-                        child: ListView(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: hPad,
-                            vertical: 12,
-                          ),
-                          children: [
-                            const Text(
-                              'Edit Profile',
-                              style: TextStyle(
-                                fontSize: 28,
-                                fontWeight: FontWeight.w600,
-                                color: AppColors.textPrimary,
-                                letterSpacing: 0.5,
-                              ),
-                            ),
-                            const SizedBox(height: 8),
-                            const Text(
-                              'Personalize your account details. All fields are optional.',
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: AppColors.textMuted,
-                              ),
-                            ),
-                            const SizedBox(height: 28),
-                            _buildLabel('FULL NAME'),
-                            const SizedBox(height: 8),
-                            _buildTextField(
-                              controller: _nameController,
-                              hint: 'Enter your name',
-                              icon: Icons.person_outline_rounded,
-                              capitalization: TextCapitalization.words,
-                              maxLength: 80,
-                            ),
-                            const SizedBox(height: 20),
-                            _buildLabel('AGE'),
-                            const SizedBox(height: 8),
-                            _buildTextField(
-                              controller: _ageController,
-                              hint: 'Enter your age',
-                              icon: Icons.tag_rounded,
-                              keyboardType: TextInputType.number,
-                              inputFormatters: [
-                                FilteringTextInputFormatter.digitsOnly,
-                              ],
-                              onChanged: _onAgeChanged,
-                              hasError: _ageError != null,
-                            ),
-                            if (_ageError != null) ...[
-                              const SizedBox(height: 6),
-                              Row(
-                                children: [
-                                  const Icon(
-                                    Icons.error_outline_rounded,
-                                    color: Colors.redAccent,
-                                    size: 15,
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Text(
-                                    _ageError!,
-                                    style: const TextStyle(
-                                      color: Colors.redAccent,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                            const SizedBox(height: 20),
-                            _buildLabel('DATE OF BIRTH'),
-                            const SizedBox(height: 8),
-                            ThemedDatePickerField(
-                              value: _dob,
-                              onChanged: _onDobChanged,
-                              firstDate: DateTime(1920, 1, 1),
-                              lastDate: DateTime.now(),
-                            ),
-                            const SizedBox(height: 20),
-                            _buildLabel('GENDER'),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: _genders.map((g) {
-                                final selected = _selectedGender == g;
-                                return ChoiceChip(
-                                  label: Text(g),
-                                  selected: selected,
-                                  onSelected: (val) => setState(
-                                    () => _selectedGender = val ? g : null,
-                                  ),
-                                  backgroundColor: AppColors.inputSurface,
-                                  selectedColor: AppColors.primaryAccent,
-                                  labelStyle: TextStyle(
-                                    color: selected
-                                        ? AppColors.background
-                                        : AppColors.textPrimary,
-                                    fontWeight: selected
-                                        ? FontWeight.bold
-                                        : FontWeight.normal,
-                                    fontSize: 13,
-                                  ),
-                                  side: BorderSide(
-                                    color: selected
-                                        ? AppColors.primaryAccent
-                                        : Colors.white.withValues(alpha: 0.08),
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                            const SizedBox(height: 20),
-                            _buildLabel('OCCUPATION'),
-                            const SizedBox(height: 8),
-                            _buildTextField(
-                              controller: _occupationController,
-                              hint: 'e.g. Software Engineer, Student',
-                              icon: Icons.work_outline_rounded,
-                              capitalization: TextCapitalization.words,
-                              maxLength: 60,
-                              onChanged: (_) => setState(() {}),
-                            ),
-                            const SizedBox(height: 10),
-                            Wrap(
-                              spacing: 8,
-                              runSpacing: 8,
-                              children: _occupations.map((occ) {
-                                final selected = _occupationController.text
-                                        .trim()
-                                        .toLowerCase() ==
-                                    occ.toLowerCase();
-                                return ActionChip(
-                                  label: Text(
-                                    occ,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: selected
-                                          ? AppColors.background
-                                          : AppColors.textMuted,
-                                      fontWeight: selected
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                    ),
-                                  ),
-                                  backgroundColor: selected
-                                      ? AppColors.primaryAccent
-                                      : AppColors.inputSurface,
-                                  side: BorderSide(
-                                    color: Colors.white.withValues(alpha: 0.08),
-                                  ),
-                                  onPressed: () => setState(
-                                    () => _occupationController.text = occ,
-                                  ),
-                                );
-                              }).toList(),
-                            ),
-                            const SizedBox(height: 28),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  Container(
-                    padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 16),
-                    decoration: BoxDecoration(
-                      color: AppColors.background,
-                      border: Border(
-                        top: BorderSide(
-                          color: Colors.white.withValues(alpha: 0.06),
-                        ),
-                      ),
-                    ),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 560),
-                      child: SizedBox(
-                        width: double.infinity,
-                        height: 54,
-                        child: ElevatedButton(
-                          onPressed:
-                              (_saving || _ageError != null) ? null : _save,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primaryAccent,
-                            foregroundColor: AppColors.background,
-                            disabledBackgroundColor:
-                                AppColors.primaryAccent.withValues(alpha: 0.35),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                          ),
-                          child: _saving
-                              ? const SizedBox(
-                                  width: 22,
-                                  height: 22,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.5,
-                                    color: AppColors.background,
-                                  ),
-                                )
-                              : const Text(
-                                  'Save Profile',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
+  String get _initials {
+    final parts = _nameController.text
+        .trim()
+        .split(RegExp(r'\s+'))
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (parts.isEmpty) {
+      return AuthRepository.instance.currentUser.value?.initials ?? 'U';
+    }
+    if (parts.length == 1) return parts.first[0].toUpperCase();
+    return (parts.first[0] + parts.last[0]).toUpperCase();
+  }
+
+  Widget _avatarCard() {
+    final name = _nameController.text.trim();
+    final occ = _occupationController.text.trim();
+
+    return PastelCard(
+      colors: AppColors.mintCardGradient,
+      radius: 28,
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(20),
+      child: Row(
+        children: [
+          Container(
+            width: 70,
+            height: 70,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: AppColors.textOnPastel.withValues(alpha: 0.10),
+              border: Border.all(
+                color: AppColors.textOnPastel.withValues(alpha: 0.18),
+                width: 1.6,
               ),
             ),
-    );
-  }
-
-  Widget _buildLabel(String text) {
-    return Text(
-      text,
-      style: const TextStyle(
-        color: AppColors.textMuted,
-        fontSize: 12,
-        fontWeight: FontWeight.bold,
-        letterSpacing: 1.3,
+            alignment: Alignment.center,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+              child: Text(
+                _initials,
+                key: ValueKey(_initials),
+                style: AppText.displayFont(
+                  fontSize: 26,
+                  color: AppColors.textOnPastel,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name.isEmpty ? 'Your name' : name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppText.displayFont(
+                    fontSize: 22,
+                    letterSpacing: -0.6,
+                    color: name.isEmpty
+                        ? AppColors.textOnPastel.withValues(alpha: 0.5)
+                        : AppColors.textOnPastel,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  [
+                    if (occ.isNotEmpty) occ,
+                    if (_ageController.text.trim().isNotEmpty)
+                      '${_ageController.text.trim()} yrs',
+                  ].join(' · ').isEmpty
+                      ? 'Personalize your account'
+                      : [
+                          if (occ.isNotEmpty) occ,
+                          if (_ageController.text.trim().isNotEmpty)
+                            '${_ageController.text.trim()} yrs',
+                        ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.textOnPastel.withValues(alpha: 0.72),
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildTextField({
+  Widget _label(String text, IconData icon, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: [
+          Icon(icon, size: 15, color: color),
+          const SizedBox(width: 6),
+          Text(
+            text.toUpperCase(),
+            style: TextStyle(
+              color: color,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.2,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _field({
     required TextEditingController controller,
     required String hint,
     required IconData icon,
@@ -415,41 +295,190 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
     ValueChanged<String>? onChanged,
     bool hasError = false,
   }) {
-    return Container(
-      constraints: const BoxConstraints(minHeight: 54),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: AppColors.inputSurface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: hasError
-              ? Colors.redAccent
-              : Colors.white.withValues(alpha: 0.08),
+    return TextField(
+      controller: controller,
+      keyboardType: keyboardType,
+      textCapitalization: capitalization,
+      inputFormatters: inputFormatters,
+      maxLength: maxLength,
+      onChanged: onChanged ?? (_) => setState(() {}),
+      cursorColor: AppColors.secondaryAccent,
+      style: const TextStyle(
+        color: AppColors.textPrimary,
+        fontSize: 15.5,
+        fontWeight: FontWeight.w500,
+      ),
+      decoration: iosInputDecoration(
+        hint: hint,
+        error: hasError,
+        hideCounter: true,
+        prefixIcon: Icon(
+          icon,
+          size: 20,
+          color: hasError ? AppColors.danger : AppColors.primaryAccent,
         ),
       ),
-      child: TextField(
-        controller: controller,
-        keyboardType: keyboardType,
-        textCapitalization: capitalization,
-        inputFormatters: inputFormatters,
-        maxLength: maxLength,
-        onChanged: onChanged,
-        cursorColor: AppColors.primaryAccent,
-        style: const TextStyle(color: AppColors.textPrimary, fontSize: 15),
-        decoration: InputDecoration(
-          counterText: '',
-          border: InputBorder.none,
-          hintText: hint,
-          hintStyle: const TextStyle(color: AppColors.textMuted),
-          prefixIcon: Icon(
-            icon,
-            color: hasError ? Colors.redAccent : AppColors.primaryAccent,
-            size: 20,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IosPage(
+      title: 'Edit Profile',
+      subtitle: 'Personalize your account details. All fields are optional.',
+      controller: _scroll,
+      loading: _loading,
+      onBack: () => Navigator.of(context).maybePop(),
+      bottom: FrostedBottomBar(
+        child: PrimaryActionButton(
+          label: 'Save Profile',
+          loading: _saving,
+          color: AppColors.secondaryAccent,
+          onTap: _ageError != null ? null : _save,
+        ),
+      ),
+      children: [
+        _avatarCard(),
+        FloatingCard(
+          tint: AppColors.primaryAccent,
+          phase: 0.0,
+          scrollController: _scroll,
+          margin: const EdgeInsets.only(bottom: 26),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _label('Full name', Icons.person_outline_rounded,
+                  AppColors.primaryAccent),
+              _field(
+                controller: _nameController,
+                hint: 'Enter your name',
+                icon: Icons.badge_outlined,
+                capitalization: TextCapitalization.words,
+                maxLength: 80,
+              ),
+              const SizedBox(height: 20),
+              _label('Age', Icons.tag_rounded, AppColors.primaryAccent),
+              _field(
+                controller: _ageController,
+                hint: 'Enter your age',
+                icon: Icons.cake_outlined,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                onChanged: _onAgeChanged,
+                hasError: _ageError != null,
+              ),
+              AnimatedSize(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: _ageError == null
+                    ? const SizedBox(width: double.infinity)
+                    : Padding(
+                        padding: const EdgeInsets.only(top: 8, left: 4),
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              color: AppColors.danger,
+                              size: 15,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              _ageError!,
+                              style: const TextStyle(
+                                color: AppColors.danger,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
+              const SizedBox(height: 20),
+              _label('Date of birth', Icons.event_outlined,
+                  AppColors.primaryAccent),
+              ThemedDatePickerField(
+                value: _dob,
+                onChanged: _onDobChanged,
+                firstDate: DateTime(1920, 1, 1),
+                lastDate: DateTime.now(),
+              ),
+            ],
           ),
-          contentPadding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
         ),
-      ),
+        FloatingCard(
+          tint: AppColors.tertiaryAccent,
+          phase: 0.4,
+          scrollController: _scroll,
+          margin: const EdgeInsets.only(bottom: 26),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _label('Gender', Icons.wc_rounded, AppColors.tertiaryAccent),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final g in _genders)
+                    SoftChip(
+                      label: g,
+                      selected: _selectedGender == g,
+                      color: AppColors.tertiaryAccent,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(
+                          () => _selectedGender =
+                              _selectedGender == g ? null : g,
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        FloatingCard(
+          tint: AppColors.secondaryAccent,
+          phase: 0.75,
+          scrollController: _scroll,
+          margin: const EdgeInsets.only(bottom: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _label('Occupation', Icons.work_outline_rounded,
+                  AppColors.secondaryAccent),
+              _field(
+                controller: _occupationController,
+                hint: 'e.g. Software Engineer, Student',
+                icon: Icons.work_outline_rounded,
+                capitalization: TextCapitalization.words,
+                maxLength: 60,
+              ),
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final occ in _occupations)
+                    SoftChip(
+                      label: occ,
+                      color: AppColors.secondaryAccent,
+                      selected: _occupationController.text
+                              .trim()
+                              .toLowerCase() ==
+                          occ.toLowerCase(),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _occupationController.text = occ);
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }

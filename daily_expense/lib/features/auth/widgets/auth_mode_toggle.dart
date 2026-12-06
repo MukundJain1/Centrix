@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/theme/colors.dart';
 import 'auth_scale.dart';
 
-/// Pill switcher: Sign In / Register.
 class AuthModeToggle extends StatelessWidget {
   const AuthModeToggle({
     super.key,
@@ -17,18 +17,25 @@ class AuthModeToggle extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sc = AuthScale.of(context);
-    final vPad = sc.size(12, min: 8);
+    final vPad = sc.size(11, min: 8);
 
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: AppColors.inputSurface,
-        borderRadius: BorderRadius.circular(30),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: AppColors.hairline),
       ),
       child: Row(
         children: [
-          _tab('Sign In', isLogin, vPad, () => onChanged(true)),
-          _tab('Register', !isLogin, vPad, () => onChanged(false)),
+          _tab('Sign In', isLogin, vPad, () {
+            HapticFeedback.selectionClick();
+            onChanged(true);
+          }),
+          _tab('Register', !isLogin, vPad, () {
+            HapticFeedback.selectionClick();
+            onChanged(false);
+          }),
         ],
       ),
     );
@@ -41,25 +48,27 @@ class AuthModeToggle extends StatelessWidget {
         behavior: HitTestBehavior.opaque,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOutCubic,
           padding: EdgeInsets.symmetric(vertical: vPad),
           decoration: BoxDecoration(
-            color: selected
-                ? AppColors.primaryAccent.withValues(alpha: 0.15)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(26),
-            border: Border.all(
-              color: selected ? AppColors.primaryAccent : Colors.transparent,
-              width: 1.2,
-            ),
+            color: selected ? AppColors.secondaryAccent : Colors.transparent,
+            borderRadius: BorderRadius.circular(14),
+            boxShadow: [
+              if (selected)
+                BoxShadow(
+                  color: AppColors.secondaryAccent.withValues(alpha: 0.22),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+            ],
           ),
           child: Center(
             child: Text(
               text,
               style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color:
-                    selected ? AppColors.primaryAccent : AppColors.textMuted,
+                fontSize: 13.5,
+                fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                color: selected ? AppColors.textOnPastel : AppColors.textMuted,
               ),
             ),
           ),

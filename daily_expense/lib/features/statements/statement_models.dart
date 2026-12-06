@@ -116,3 +116,21 @@ class StatementConfirmResult {
     );
   }
 }
+
+class StatementScanProgress {
+  const StatementScanProgress({
+    required this.label,
+    required this.done,
+    required this.total,
+    required this.pct,
+    required this.found,
+    required this.finished,
+  });
+
+  final String label;
+  final int done;
+  final int total;
+  final int pct;
+  final int found;
+  final bool finished;
+}

@@ -1,25 +1,30 @@
+import 'package:flutter/cupertino.dart'
+    show
+        CupertinoActivityIndicator,
+        CupertinoAlertDialog,
+        CupertinoDialogAction,
+        showCupertinoDialog;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'cycle_setup_screen.dart';
-import 'data/baseline_repository.dart';
-import '../dashboard/dashboard_screen.dart';
-import '../settings/app_settings.dart';
+import '../../core/network/api_exception.dart';
 import '../../core/theme/colors.dart';
+import '../../core/utils/app_snackbar.dart';
+import '../../core/widgets/ios_kit.dart';
+import '../settings/app_settings.dart';
 import 'baseline_snapshot.dart';
 import 'budget_storage.dart';
+import 'cycle_setup_screen.dart';
+import 'data/baseline_repository.dart';
 import 'widgets/budget_summary_bar.dart';
-import '../../core/network/api_exception.dart';
-import '../../core/utils/app_snackbar.dart';
 
-// --- Data Models ---
 class BudgetItem {
   final TextEditingController nameController;
   final TextEditingController amountController;
 
   BudgetItem({String name = '', String amount = ''})
-    : nameController = TextEditingController(text: name),
-      amountController = TextEditingController(text: amount);
+      : nameController = TextEditingController(text: name),
+        amountController = TextEditingController(text: amount);
 
   void dispose() {
     nameController.dispose();
@@ -34,10 +39,9 @@ class BudgetCategory {
     this.isCustom = false,
     List<BudgetItem>? items,
     this.suggestions = const [],
-  }) : titleController = TextEditingController(text: title),
-       items = items ?? [];
+  })  : titleController = TextEditingController(text: title),
+        items = items ?? [];
 
-  /// Holds the title. Only custom categories let the user edit it.
   final TextEditingController titleController;
   final bool isIncome;
   final bool isCustom;
@@ -60,12 +64,6 @@ class BudgetCategory {
   }
 }
 
-// --- Screen ---
-
-/// Financial Baseline. Used twice:
-///  - right after registration (isEditing = false), and
-///  - from Profile > Edit Baseline (isEditing = true), where it opens with
-///    what the user saved and returns the new daily budget when they save.
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key, this.isEditing = false});
 
@@ -78,19 +76,23 @@ class OnboardingScreen extends StatefulWidget {
 class _OnboardingScreenState extends State<OnboardingScreen> {
   String _selectedCurrency = '₹';
   final List<String> _currencies = ['₹', '\$', '€', '£'];
+  static const Map<String, String> _currencyLabels = {
+    '₹': '₹  INR',
+    '\$': '\$  USD',
+    '€': '€  EUR',
+    '£': '£  GBP',
+  };
 
   List<BudgetCategory> _categories = [];
 
   String? _saveError;
   bool _saving = false;
-
-  /// Edit mode: waiting for the saved data to load.
   bool _loadingSaved = false;
-
-  /// What the form looked like when it opened. Used to detect unsaved edits.
   String _initialJson = '';
-
   String? _loadError;
+
+  final ScrollController _scroll = ScrollController();
+  final ValueNotifier<double> _offset = ValueNotifier<double>(0);
 
   static const Map<String, List<String>> _suggestionMap = {
     'Monthly Income': ["Salary", "Freelance", "Business", "Rental Income"],
@@ -111,31 +113,36 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       _suggestionMap[title] ?? const [];
 
   List<BudgetCategory> _defaultCategories() => [
-    BudgetCategory(
-      title: "Monthly Income",
-      isIncome: true,
-      suggestions: _suggestionsFor("Monthly Income"),
-    ),
-    BudgetCategory(title: "Housing", suggestions: _suggestionsFor("Housing")),
-    BudgetCategory(
-      title: "EMIs & Loans",
-      suggestions: _suggestionsFor("EMIs & Loans"),
-    ),
-    BudgetCategory(
-      title: "Utilities & Subscriptions",
-      suggestions: _suggestionsFor("Utilities & Subscriptions"),
-    ),
-    BudgetCategory(
-      title: "Fees & Others",
-      suggestions: _suggestionsFor("Fees & Others"),
-    ),
-  ];
+        BudgetCategory(
+          title: "Monthly Income",
+          isIncome: true,
+          suggestions: _suggestionsFor("Monthly Income"),
+        ),
+        BudgetCategory(
+          title: "Housing",
+          suggestions: _suggestionsFor("Housing"),
+        ),
+        BudgetCategory(
+          title: "EMIs & Loans",
+          suggestions: _suggestionsFor("EMIs & Loans"),
+        ),
+        BudgetCategory(
+          title: "Utilities & Subscriptions",
+          suggestions: _suggestionsFor("Utilities & Subscriptions"),
+        ),
+        BudgetCategory(
+          title: "Fees & Others",
+          suggestions: _suggestionsFor("Fees & Others"),
+        ),
+      ];
 
   @override
   void initState() {
     super.initState();
+    _scroll.addListener(() {
+      if (_scroll.hasClients) _offset.value = _scroll.offset;
+    });
     _categories = _defaultCategories();
-    // One default row in Income.
     _categories[0].items.add(_createItem("Salary"));
 
     if (widget.isEditing) {
@@ -148,13 +155,17 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   @override
   void dispose() {
+    _scroll.dispose();
+    _offset.dispose();
     for (final category in _categories) {
       category.dispose();
     }
     super.dispose();
   }
 
-  // ------------------------------------------------------- saved baseline
+  // =========================================================================
+  //  LOGIC (unchanged behaviour)
+  // =========================================================================
 
   BaselineSnapshot _snapshot() {
     return BaselineSnapshot(
@@ -196,39 +207,28 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<bool?> _confirmDiscard() {
-    return showDialog<bool>(
+    return showCupertinoDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        backgroundColor: AppColors.inputSurface,
-        title: const Text(
-          'Discard changes?',
-          style: TextStyle(color: AppColors.textPrimary),
-        ),
-        content: const Text(
-          'Your edits have not been saved.',
-          style: TextStyle(color: AppColors.textMuted),
+      builder: (ctx) => CupertinoAlertDialog(
+        title: const Text('Discard changes?'),
+        content: const Padding(
+          padding: EdgeInsets.only(top: 8),
+          child: Text('Your edits have not been saved.'),
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text(
-              'Keep editing',
-              style: TextStyle(color: AppColors.primaryAccent),
-            ),
+          CupertinoDialogAction(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Keep editing'),
           ),
-          TextButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text(
-              'Discard',
-              style: TextStyle(color: Colors.redAccent),
-            ),
+          CupertinoDialogAction(
+            isDestructiveAction: true,
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Discard'),
           ),
         ],
       ),
     );
   }
-
-  // ------------------------------------------------------------ live maths
 
   double get _totalIncome => _categories
       .where((c) => c.isIncome)
@@ -247,11 +247,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
 
   double get _dailyBudget => _surplus <= 0 ? 0 : _surplus / _daysInMonth;
 
-  // --------------------------------------------------------------- actions
-
   BudgetItem _createItem(String name, {String amount = ''}) {
     final item = BudgetItem(name: name, amount: amount);
-    // Any change to an amount refreshes the totals and the summary bar.
     item.amountController.addListener(_onAmountChanged);
     return item;
   }
@@ -262,23 +259,34 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   void _addItem(BudgetCategory category, String name) {
+    HapticFeedback.selectionClick();
     setState(() => category.items.add(_createItem(name)));
   }
 
   void _removeItem(BudgetCategory category, BudgetItem item) {
+    HapticFeedback.lightImpact();
     setState(() => category.items.remove(item));
-    // Dispose after the frame, once the text fields are out of the tree.
     WidgetsBinding.instance.addPostFrameCallback((_) => item.dispose());
   }
 
   void _removeCategory(BudgetCategory category) {
+    HapticFeedback.lightImpact();
     setState(() => _categories.remove(category));
     WidgetsBinding.instance.addPostFrameCallback((_) => category.dispose());
   }
 
   void _addCustomCategory() {
+    HapticFeedback.selectionClick();
     setState(() {
       _categories.add(BudgetCategory(title: '', isCustom: true));
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
+      );
     });
   }
 
@@ -293,7 +301,6 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       if (!mounted) return;
 
       if (saved != null) {
-        // Keep local cache updated for future offline support.
         await BudgetStorage.saveBaseline(saved);
         if (!mounted) return;
       }
@@ -324,7 +331,8 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       if (!mounted) return;
       setState(() {
         _loadingSaved = false;
-        _loadError = 'Unable to fetch your saved baseline. Check your connection and try again.';
+        _loadError =
+            'Unable to fetch your saved baseline. Check your connection and try again.';
       });
     }
   }
@@ -333,12 +341,14 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     FocusScope.of(context).unfocus();
 
     if (_totalIncome <= 0) {
+      HapticFeedback.heavyImpact();
       setState(
         () => _saveError = 'Add at least one income amount to continue.',
       );
       return;
     }
     if (_surplus <= 0) {
+      HapticFeedback.heavyImpact();
       setState(() {
         _saveError = 'Reduce expenses or add income to get a daily budget.';
       });
@@ -374,9 +384,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     AppSettings.instance.setCurrency(_selectedCurrency);
 
     if (!mounted) return;
+    HapticFeedback.mediumImpact();
 
     if (widget.isEditing) {
-      // Back to the dashboard, which picks up the new daily budget.
       Navigator.pop(context, effectiveDailyLimit);
     } else {
       Navigator.push(
@@ -391,43 +401,64 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     }
   }
 
+  // =========================================================================
+  //  UI
+  // =========================================================================
+
+  IconData _iconFor(BudgetCategory c) {
+    if (c.isCustom) return Icons.dashboard_customize_rounded;
+    switch (c.title) {
+      case 'Monthly Income':
+        return Icons.payments_rounded;
+      case 'Housing':
+        return Icons.home_rounded;
+      case 'EMIs & Loans':
+        return Icons.account_balance_rounded;
+      case 'Utilities & Subscriptions':
+        return Icons.bolt_rounded;
+      case 'Fees & Others':
+        return Icons.receipt_long_rounded;
+      default:
+        return Icons.category_rounded;
+    }
+  }
+
+  Color _accentFor(BudgetCategory c) {
+    if (c.isIncome) return AppColors.primaryAccent;
+    if (c.isCustom) return AppColors.secondaryAccent;
+    return AppColors.tertiaryAccent;
+  }
+
   Widget _buildLoadErrorState(double hPad) {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: hPad),
-          child: Container(
+          child: FloatingCard(
+            tint: AppColors.danger,
             padding: const EdgeInsets.all(24),
-            decoration: BoxDecoration(
-              color: AppColors.inputSurface,
-              borderRadius: BorderRadius.circular(24),
-              border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
-            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  padding: const EdgeInsets.all(14),
+                  width: 64,
+                  height: 64,
                   decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.14),
+                    color: AppColors.danger.withValues(alpha: 0.14),
                     shape: BoxShape.circle,
                   ),
                   child: const Icon(
                     Icons.cloud_off_rounded,
-                    color: Colors.redAccent,
-                    size: 32,
+                    color: AppColors.danger,
+                    size: 30,
                   ),
                 ),
                 const SizedBox(height: 16),
-                const Text(
+                Text(
                   "Couldn't load baseline",
                   textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
+                  style: AppText.displayFont(fontSize: 20),
                 ),
                 const SizedBox(height: 8),
                 Text(
@@ -440,27 +471,11 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
                   ),
                 ),
                 const SizedBox(height: 24),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: _loadSaved,
-                    icon: const Icon(Icons.refresh_rounded, size: 20),
-                    label: const Text(
-                      'Try again',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryAccent,
-                      foregroundColor: AppColors.background,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                    ),
-                  ),
+                PrimaryActionButton(
+                  label: 'Try again',
+                  icon: Icons.refresh_rounded,
+                  color: AppColors.secondaryAccent,
+                  onTap: _loadSaved,
                 ),
               ],
             ),
@@ -469,15 +484,215 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       ),
     );
   }
-  // ------------------------------------------------------------------- UI
+
+  Widget _buildHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 4, 4, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!widget.isEditing) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.primaryAccent.withValues(alpha: 0.13),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < 2; i++) ...[
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 250),
+                      width: i == 0 ? 16 : 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: AppColors.primaryAccent
+                            .withValues(alpha: i == 0 ? 1 : 0.4),
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  const SizedBox(width: 4),
+                  const Text(
+                    'STEP 1 OF 2',
+                    style: TextStyle(
+                      color: AppColors.primaryAccent,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+          ],
+          Text(
+            widget.isEditing ? 'Edit Baseline' : 'Financial Baseline',
+            style: AppText.displayFont(fontSize: 34, letterSpacing: -1.1),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            widget.isEditing
+                ? "Update your monthly income or fixed bills. Your safe daily allowance recalculates automatically."
+                : "Add your monthly income and fixed bills. Remove any sections that don't apply.",
+            style: const TextStyle(
+              fontSize: 14,
+              color: AppColors.textMuted,
+              height: 1.45,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCurrencyCard() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.inputSurface.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: AppColors.secondaryAccent.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                child: const Icon(
+                  Icons.currency_exchange_rounded,
+                  size: 16,
+                  color: AppColors.secondaryAccent,
+                ),
+              ),
+              const SizedBox(width: 10),
+              const Text(
+                'Currency',
+                style: TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.2,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          SlidingSegmented<String>(
+            value: _selectedCurrency,
+            options: {
+              for (final c in _currencies) c: _currencyLabels[c] ?? c,
+            },
+            onChanged: (v) {
+              HapticFeedback.selectionClick();
+              setState(() => _selectedCurrency = v);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBody(double hPad) {
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final topPad = MediaQuery.paddingOf(context).top + GlassTopBar.height;
+
+    return Column(
+      children: [
+        Expanded(
+          child: Align(
+            alignment: Alignment.topCenter,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 580),
+              child: ListView(
+                controller: _scroll,
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: EdgeInsets.fromLTRB(hPad, topPad, hPad, 28),
+                children: [
+                  Reveal(index: 0, child: _buildHeader()),
+                  const SizedBox(height: 20),
+                  Reveal(index: 1, child: _buildCurrencyCard()),
+                  const SizedBox(height: 24),
+                  for (var i = 0; i < _categories.length; i++)
+                    _buildCategorySection(_categories[i], i),
+                  Reveal(
+                    index: _categories.length + 2,
+                    child: Pressable(
+                      onTap: _addCustomCategory,
+                      child: Container(
+                        height: 62,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.03),
+                          borderRadius: BorderRadius.circular(22),
+                          border: Border.all(
+                            color: AppColors.secondaryAccent
+                                .withValues(alpha: 0.35),
+                          ),
+                        ),
+                        child: const Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(
+                              Icons.add_circle_outline_rounded,
+                              color: AppColors.secondaryAccent,
+                              size: 21,
+                            ),
+                            SizedBox(width: 8),
+                            Text(
+                              "Add Custom Category",
+                              style: TextStyle(
+                                color: AppColors.secondaryAccent,
+                                fontWeight: FontWeight.w700,
+                                fontSize: 15,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        BudgetSummaryBar(
+          dailyBudget: _dailyBudget,
+          surplus: _surplus,
+          currency: _selectedCurrency,
+          message: _saveError ??
+              (_surplus < 0
+                  ? 'Your expenses are higher than your income.'
+                  : null),
+          showButton: !keyboardOpen,
+          loading: _saving,
+          buttonLabel:
+              widget.isEditing ? 'Save changes' : 'Save & continue',
+          onSave: _saveAndContinue,
+        ),
+      ],
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final hPad = MediaQuery.sizeOf(context).width < 360 ? 16.0 : 24.0;
+    final hPad = MediaQuery.sizeOf(context).width < 360 ? 16.0 : 20.0;
 
     return PopScope(
-      // In edit mode, ask before leaving with unsaved changes.
       canPop: !_isDirty,
       onPopInvokedWithResult: (didPop, result) async {
         if (didPop) return;
@@ -486,312 +701,240 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
       },
       child: Scaffold(
         backgroundColor: AppColors.background,
-        appBar: AppBar(
-          backgroundColor: Colors.transparent,
-          elevation: 0,
-          // After registration the account already exists, so there is
-          // nothing to go back to. In edit mode we show the back arrow.
-          automaticallyImplyLeading: widget.isEditing,
-          iconTheme: const IconThemeData(color: AppColors.primaryAccent),
-          actions: [
-            Container(
-              margin: EdgeInsets.only(right: hPad),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-              decoration: BoxDecoration(
-                color: AppColors.inputSurface,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: _selectedCurrency,
-                  dropdownColor: AppColors.inputSurface,
-                  icon: const Icon(
-                    Icons.arrow_drop_down,
-                    color: AppColors.primaryAccent,
-                  ),
-                  style: const TextStyle(
-                    color: AppColors.primaryAccent,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                  onChanged: (String? newValue) {
-                    if (newValue != null) {
-                      setState(() => _selectedCurrency = newValue);
-                    }
-                  },
-                  items: _currencies
-                      .map(
-                        (c) =>
-                            DropdownMenuItem<String>(value: c, child: Text(c)),
-                      )
-                      .toList(),
-                ),
-              ),
+        body: Stack(
+          children: [
+            const Positioned.fill(child: AmbientGlow()),
+            Positioned.fill(
+              child: _loadingSaved
+                  ? const Center(child: CupertinoActivityIndicator(radius: 14))
+                  : _loadError != null
+                      ? _buildLoadErrorState(hPad)
+                      : _buildBody(hPad),
+            ),
+            GlassTopBar(
+              title: widget.isEditing ? 'Edit Baseline' : 'Financial Baseline',
+              offset: _offset,
+              onBack: widget.isEditing
+                  ? () => Navigator.of(context).maybePop()
+                  : null,
             ),
           ],
         ),
-        body: _loadingSaved
-            ? const Center(
-                child: CircularProgressIndicator(
-                  color: AppColors.primaryAccent,
-                ),
-              )
-            : _loadError != null
-            ? _buildLoadErrorState(hPad)
-            : SafeArea(
-                bottom: false, // the summary bar handles the bottom inset
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 560),
-                          child: ListView(
-                            keyboardDismissBehavior:
-                                ScrollViewKeyboardDismissBehavior.onDrag,
-                            padding: EdgeInsets.symmetric(
-                              horizontal: hPad,
-                              vertical: 16,
-                            ),
-                            children: [
-                              Text(
-                                widget.isEditing
-                                    ? "Edit Baseline"
-                                    : "Financial Baseline",
-                                style: const TextStyle(
-                                  fontSize: 28,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.textPrimary,
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                widget.isEditing
-                                    ? "Change, add or remove anything. Your daily budget is recalculated when you save."
-                                    : "Add your income and fixed liabilities. Remove any sections that don't apply to you.",
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  color: AppColors.textMuted,
-                                  height: 1.4,
-                                ),
-                              ),
-                              const SizedBox(height: 32),
-                              for (final category in _categories)
-                                _buildCategorySection(category),
-                              TextButton.icon(
-                                onPressed: _addCustomCategory,
-                                icon: const Icon(
-                                  Icons.add_circle_outline,
-                                  color: AppColors.textMuted,
-                                ),
-                                label: const Text(
-                                  "Add Custom Category",
-                                  style: TextStyle(color: AppColors.textMuted),
-                                ),
-                              ),
-                              const SizedBox(height: 24),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    BudgetSummaryBar(
-                      dailyBudget: _dailyBudget,
-                      surplus: _surplus,
-                      currency: _selectedCurrency,
-                      message:
-                          _saveError ??
-                          (_surplus < 0
-                              ? 'Your expenses are higher than your income.'
-                              : null),
-                      showButton: !keyboardOpen,
-                      loading: _saving,
-                      buttonLabel: widget.isEditing
-                          ? 'Save changes'
-                          : 'Save & continue',
-                      onSave: _saveAndContinue,
-                    ),
-                  ],
-                ),
-              ),
       ),
     );
   }
 
-  Widget _buildCategorySection(BudgetCategory category) {
-    // Hide suggestion chips that are already added.
+  Widget _buildCategorySection(BudgetCategory category, int index) {
     final used = category.items
         .map((i) => i.nameController.text.trim().toLowerCase())
         .toSet();
     final chips = category.suggestions
         .where((s) => !used.contains(s.toLowerCase()))
         .toList();
+    final accent = _accentFor(category);
+    final count = category.items.length;
 
-    return Container(
+    return Reveal(
       key: ObjectKey(category),
-      margin: const EdgeInsets.only(bottom: 24),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.inputSurface.withValues(alpha: 0.5),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (category.isCustom)
-                      _buildTitleField(category)
-                    else
-                      Text(
-                        category.title.toUpperCase(),
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                          color: category.isIncome
-                              ? AppColors.primaryAccent
-                              : Colors.orangeAccent,
-                          letterSpacing: 1.5,
+      index: index < 5 ? index + 2 : 0,
+      child: FloatingCard(
+        tint: accent,
+        phase: (index * 0.23) % 1.0,
+        scrollController: _scroll,
+        margin: const EdgeInsets.only(bottom: 26),
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        accent.withValues(alpha: 0.30),
+                        accent.withValues(alpha: 0.12),
+                      ],
+                    ),
+                    border: Border.all(color: accent.withValues(alpha: 0.35)),
+                  ),
+                  child: Icon(_iconFor(category), color: accent, size: 22),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (category.isCustom)
+                        _buildTitleField(category)
+                      else
+                        Text(
+                          category.title.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: accent,
+                            letterSpacing: 1.3,
+                          ),
+                        ),
+                      const SizedBox(height: 3),
+                      TweenAnimationBuilder<double>(
+                        tween: Tween<double>(end: category.totalAmount),
+                        duration: const Duration(milliseconds: 320),
+                        curve: Curves.easeOutCubic,
+                        builder: (_, v, __) => Text(
+                          "$_selectedCurrency ${v.toStringAsFixed(0)}",
+                          style: AppText.displayFont(
+                            fontSize: 26,
+                            letterSpacing: -0.9,
+                            tabular: true,
+                          ),
                         ),
                       ),
-                    const SizedBox(height: 4),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    _RoundIconButton(
+                      icon: Icons.delete_outline_rounded,
+                      color: AppColors.textMuted,
+                      onTap: () => _removeCategory(category),
+                    ),
+                    const SizedBox(height: 6),
                     Text(
-                      "Total: $_selectedCurrency ${category.totalAmount.toStringAsFixed(0)}",
+                      count == 1 ? '1 item' : '$count items',
                       style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.textPrimary,
+                        color: AppColors.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 280),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
+              child: Column(
+                children: [
+                  for (final item in category.items)
+                    _PopIn(
+                      key: ObjectKey(item),
+                      child: Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              flex: 3,
+                              child: _buildItemTextField(
+                                hint: "Name",
+                                controller: item.nameController,
+                                isNumber: false,
+                                accent: accent,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              flex: 2,
+                              child: _buildItemTextField(
+                                hint: "Amount",
+                                controller: item.amountController,
+                                isNumber: true,
+                                accent: accent,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            _RoundIconButton(
+                              icon: Icons.close_rounded,
+                              color: AppColors.danger,
+                              size: 30,
+                              onTap: () => _removeItem(category, item),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (chips.isNotEmpty) ...[
+              const SizedBox(height: 2),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final suggestion in chips)
+                    _SuggestionChip(
+                      label: suggestion,
+                      accent: accent,
+                      onTap: () => _addItem(category, suggestion),
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 14),
+            Pressable(
+              scale: 0.98,
+              onTap: () => _addItem(category, ""),
+              child: Container(
+                height: 46,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.10),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: accent.withValues(alpha: 0.28)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(Icons.add_rounded, color: accent, size: 20),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        category.isCustom || category.title.isEmpty
+                            ? "Add item"
+                            : "Add ${category.title.toLowerCase()} item",
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: accent,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-              IconButton(
-                icon: const Icon(
-                  Icons.delete_outline,
-                  color: AppColors.textMuted,
-                ),
-                onPressed: () => _removeCategory(category),
-                tooltip: "Remove Section",
-              ),
-            ],
-          ),
-          const Divider(color: Colors.white10, height: 24),
-
-          for (final item in category.items)
-            Padding(
-              key: ObjectKey(item),
-              padding: const EdgeInsets.only(bottom: 12.0),
-              child: Row(
-                children: [
-                  Expanded(
-                    flex: 3,
-                    child: _buildItemTextField(
-                      hint: "Name",
-                      controller: item.nameController,
-                      isNumber: false,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    flex: 2,
-                    child: _buildItemTextField(
-                      hint: "Amount",
-                      controller: item.amountController,
-                      isNumber: true,
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(
-                      Icons.close,
-                      color: Colors.redAccent,
-                      size: 20,
-                    ),
-                    onPressed: () => _removeItem(category, item),
-                  ),
-                ],
-              ),
             ),
-
-          const SizedBox(height: 8),
-
-          if (chips.isNotEmpty)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: chips.map((suggestion) {
-                return ActionChip(
-                  label: Text(
-                    suggestion,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: AppColors.textMuted,
-                    ),
-                  ),
-                  backgroundColor: AppColors.background,
-                  side: BorderSide(color: Colors.white.withValues(alpha: 0.1)),
-                  onPressed: () => _addItem(category, suggestion),
-                );
-              }).toList(),
-            ),
-
-          const SizedBox(height: 12),
-
-          InkWell(
-            onTap: () => _addItem(category, ""),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8.0),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.add,
-                    color: AppColors.primaryAccent,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      category.isCustom || category.title.isEmpty
-                          ? "Add new item"
-                          : "Add new ${category.title.toLowerCase()} item",
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: AppColors.primaryAccent,
-                        fontSize: 14,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
 
-  /// Editable title for custom categories.
   Widget _buildTitleField(BudgetCategory category) {
     return TextField(
       controller: category.titleController,
       textCapitalization: TextCapitalization.words,
       inputFormatters: [LengthLimitingTextInputFormatter(30)],
-      cursorColor: AppColors.primaryAccent,
+      cursorColor: AppColors.secondaryAccent,
       onChanged: (_) => setState(() {}),
       style: const TextStyle(
         fontSize: 12,
-        fontWeight: FontWeight.bold,
-        color: Colors.orangeAccent,
-        letterSpacing: 1.5,
+        fontWeight: FontWeight.w800,
+        color: AppColors.secondaryAccent,
+        letterSpacing: 1.3,
       ),
       decoration: InputDecoration(
         isDense: true,
@@ -800,9 +943,9 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
         hintText: 'CATEGORY NAME',
         hintStyle: TextStyle(
           fontSize: 12,
-          fontWeight: FontWeight.bold,
-          color: Colors.orangeAccent.withValues(alpha: 0.5),
-          letterSpacing: 1.5,
+          fontWeight: FontWeight.w800,
+          color: AppColors.secondaryAccent.withValues(alpha: 0.5),
+          letterSpacing: 1.3,
         ),
         suffixIcon: const Icon(
           Icons.edit_outlined,
@@ -818,50 +961,161 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     required String hint,
     required TextEditingController controller,
     required bool isNumber,
+    required Color accent,
   }) {
-    return Container(
-      constraints: const BoxConstraints(minHeight: 48),
-      alignment: Alignment.center,
-      decoration: BoxDecoration(
-        color: AppColors.background,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.1)),
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: const BorderSide(color: AppColors.hairline),
+    );
+
+    return TextField(
+      controller: controller,
+      keyboardType: isNumber
+          ? const TextInputType.numberWithOptions(decimal: true)
+          : TextInputType.text,
+      textCapitalization:
+          isNumber ? TextCapitalization.none : TextCapitalization.words,
+      inputFormatters: isNumber
+          ? [
+              FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
+              LengthLimitingTextInputFormatter(12),
+            ]
+          : null,
+      style: AppText.displayFont(
+        fontSize: 15,
+        fontWeight: isNumber ? FontWeight.w700 : FontWeight.w500,
+        letterSpacing: -0.2,
+        tabular: isNumber,
       ),
-      child: TextField(
-        controller: controller,
-        keyboardType: isNumber
-            ? const TextInputType.numberWithOptions(decimal: true)
-            : TextInputType.text,
-        textCapitalization: isNumber
-            ? TextCapitalization.none
-            : TextCapitalization.words,
-        inputFormatters: isNumber
-            ? [
-                // Digits with at most 2 decimals, up to 12 characters.
-                FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}')),
-                LengthLimitingTextInputFormatter(12),
-              ]
-            : null,
-        style: const TextStyle(color: AppColors.textPrimary, fontSize: 14),
-        cursorColor: AppColors.primaryAccent,
-        // Refresh the suggestion chips and the unsaved-changes check.
-        onChanged: isNumber ? null : (_) => setState(() {}),
-        decoration: InputDecoration(
-          border: InputBorder.none,
-          hintText: hint,
-          hintStyle: const TextStyle(color: AppColors.textMuted),
-          contentPadding: const EdgeInsets.symmetric(
-            horizontal: 12,
-            vertical: 12,
-          ),
-          prefixText: isNumber ? "$_selectedCurrency " : null,
-          prefixStyle: const TextStyle(
-            color: AppColors.primaryAccent,
-            fontSize: 14,
-            fontWeight: FontWeight.bold,
-          ),
+      cursorColor: accent,
+      onChanged: isNumber ? null : (_) => setState(() {}),
+      decoration: InputDecoration(
+        isDense: true,
+        filled: true,
+        fillColor: Colors.black.withValues(alpha: 0.30),
+        hintText: hint,
+        hintStyle: TextStyle(
+          color: AppColors.textMuted.withValues(alpha: 0.75),
+          fontWeight: FontWeight.w400,
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: 14,
+        ),
+        prefixText: isNumber ? "$_selectedCurrency " : null,
+        prefixStyle: TextStyle(
+          color: accent,
+          fontSize: 15,
+          fontWeight: FontWeight.w700,
+        ),
+        border: border,
+        enabledBorder: border,
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(color: accent.withValues(alpha: 0.75), width: 1.4),
         ),
       ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+//  Small private widgets
+// ---------------------------------------------------------------------------
+
+class _RoundIconButton extends StatelessWidget {
+  const _RoundIconButton({
+    required this.icon,
+    required this.color,
+    required this.onTap,
+    this.size = 34,
+  });
+
+  final IconData icon;
+  final Color color;
+  final VoidCallback onTap;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    return Pressable(
+      scale: 0.88,
+      onTap: onTap,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.12),
+          shape: BoxShape.circle,
+        ),
+        child: Icon(icon, size: size * 0.55, color: color),
+      ),
+    );
+  }
+}
+
+class _SuggestionChip extends StatelessWidget {
+  const _SuggestionChip({
+    required this.label,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Pressable(
+      scale: 0.93,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.28),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: AppColors.hairline),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.add_rounded, size: 14, color: accent),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 12.5,
+                color: AppColors.textPrimary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Fades + scales a freshly added row in.
+class _PopIn extends StatelessWidget {
+  const _PopIn({super.key, required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 320),
+      curve: Curves.easeOutCubic,
+      builder: (_, t, c) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(0, (1 - t) * 8),
+          child: Transform.scale(scale: 0.97 + 0.03 * t, child: c),
+        ),
+      ),
+      child: child,
     );
   }
 }

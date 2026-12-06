@@ -1,4 +1,6 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/theme/colors.dart';
 import '../expenses/expense.dart';
@@ -29,6 +31,19 @@ class _SummaryScreenState extends State<SummaryScreen> {
   SummaryReport? _remoteReport;
   bool _loading = false;
   bool _revealMasked = false;
+  int? _highlightedCategoryIdx;
+
+  // Harmonized Neo-Bank Pastel Chart Palette
+  static const List<Color> _chartPastels = [
+    Color(0xFFBCE8E4), // Glacier Mint
+    Color(0xFFE7F58D), // Volt Cream
+    Color(0xFFCBBEE9), // Iris Mist
+    Color(0xFFF7C59F), // Soft Apricot
+    Color(0xFFA3D5FF), // Sky Frost
+    Color(0xFFF4B6C2), // Rose Quartz
+  ];
+
+  Color _pastelForIndex(int idx) => _chartPastels[idx % _chartPastels.length];
 
   @override
   void initState() {
@@ -73,9 +88,11 @@ class _SummaryScreenState extends State<SummaryScreen> {
 
   void _changeMode(SummaryRangeMode next) {
     if (_mode == next) return;
+    HapticFeedback.selectionClick();
     setState(() {
       _mode = next;
       _remoteReport = null;
+      _highlightedCategoryIdx = null;
     });
     _loadSummary();
   }
@@ -85,6 +102,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
     setState(() {
       _granularity = next;
       _remoteReport = null;
+      _highlightedCategoryIdx = null;
     });
     _loadSummary();
   }
@@ -95,6 +113,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
       _selectedYear = dt.year;
       _selectedMonth = dt.month;
       _remoteReport = null;
+      _highlightedCategoryIdx = null;
     });
     _loadSummary();
   }
@@ -103,6 +122,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
     setState(() {
       _selectedYear += delta;
       _remoteReport = null;
+      _highlightedCategoryIdx = null;
     });
     _loadSummary();
   }
@@ -119,113 +139,106 @@ class _SummaryScreenState extends State<SummaryScreen> {
       context: context,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheetState) => Container(
-          padding: const EdgeInsets.fromLTRB(22, 16, 22, 24),
-          decoration: const BoxDecoration(
-            color: AppColors.background,
-            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-          ),
+        builder: (ctx, setSheetState) => LiquidGlassBox(
+          borderRadius: 30,
+          color: const Color(0xEC181A22),
           child: SafeArea(
             top: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 40,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: AppColors.sheetHandle,
-                    borderRadius: BorderRadius.circular(2),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(22, 12, 22, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: AppColors.sheetHandle,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
                   ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(
-                      onPressed: () => setSheetState(() => pickerYear--),
-                      icon: const Icon(
-                        Icons.chevron_left_rounded,
-                        color: AppColors.primaryAccent,
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      IconButton(
+                        onPressed: () => setSheetState(() => pickerYear--),
+                        icon: const Icon(
+                          Icons.chevron_left_rounded,
+                          color: AppColors.secondaryAccent,
+                        ),
                       ),
-                    ),
-                    Text(
-                      '$pickerYear',
-                      style: const TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+                      Text(
+                        '$pickerYear',
+                        style: AppText.displayFont(fontSize: 18),
                       ),
-                    ),
-                    IconButton(
-                      onPressed: () => setSheetState(() => pickerYear++),
-                      icon: const Icon(
-                        Icons.chevron_right_rounded,
-                        color: AppColors.primaryAccent,
+                      IconButton(
+                        onPressed: () => setSheetState(() => pickerYear++),
+                        icon: const Icon(
+                          Icons.chevron_right_rounded,
+                          color: AppColors.secondaryAccent,
+                        ),
                       ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                GridView.builder(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: 12,
-                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                    crossAxisCount: 4,
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 2.1,
+                    ],
                   ),
-                  itemBuilder: (ctx, idx) {
-                    final m = idx + 1;
-                    final key = '$pickerYear-${m.toString().padLeft(2, '0')}';
-                    final hasData = activeMonths.contains(key);
-                    final isCurrent =
-                        pickerYear == _selectedYear && m == _selectedMonth;
+                  const SizedBox(height: 12),
+                  GridView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    itemCount: 12,
+                    gridDelegate:
+                        const SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: 4,
+                      mainAxisSpacing: 8,
+                      crossAxisSpacing: 8,
+                      childAspectRatio: 2.1,
+                    ),
+                    itemBuilder: (ctx, idx) {
+                      final m = idx + 1;
+                      final key =
+                          '$pickerYear-${m.toString().padLeft(2, '0')}';
+                      final hasData = activeMonths.contains(key);
+                      final isCurrent =
+                          pickerYear == _selectedYear && m == _selectedMonth;
 
-                    return InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () {
-                        Navigator.pop(ctx);
-                        setState(() {
-                          _selectedYear = pickerYear;
-                          _selectedMonth = m;
-                          _remoteReport = null;
-                        });
-                        _loadSummary();
-                      },
-                      child: Container(
-                        alignment: Alignment.center,
-                        decoration: BoxDecoration(
-                          color: isCurrent
-                              ? AppColors.primaryAccent
-                              : AppColors.inputSurface,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: hasData
-                                ? AppColors.primaryAccent.withValues(alpha: 0.5)
-                                : Colors.white.withValues(alpha: 0.05),
-                          ),
-                        ),
-                        child: Text(
-                          SummaryCalc.monthNames[idx],
-                          style: TextStyle(
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          setState(() {
+                            _selectedYear = pickerYear;
+                            _selectedMonth = m;
+                            _remoteReport = null;
+                          });
+                          _loadSummary();
+                        },
+                        child: Container(
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
                             color: isCurrent
-                                ? AppColors.background
-                                : hasData
-                                    ? AppColors.textPrimary
-                                    : AppColors.textMuted,
-                            fontWeight: isCurrent || hasData
-                                ? FontWeight.bold
-                                : FontWeight.normal,
+                                ? AppColors.secondaryAccent
+                                : AppColors.inputSurface,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            SummaryCalc.monthNames[idx],
+                            style: TextStyle(
+                              color: isCurrent
+                                  ? AppColors.textOnPastel
+                                  : hasData
+                                      ? AppColors.textPrimary
+                                      : AppColors.textMuted,
+                              fontWeight: isCurrent || hasData
+                                  ? FontWeight.w700
+                                  : FontWeight.normal,
+                            ),
                           ),
                         ),
-                      ),
-                    );
-                  },
-                ),
-              ],
+                      );
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -262,12 +275,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
   Widget _buildTimelineControls() {
     return Column(
       children: [
-        Container(
+        LiquidGlassBox(
+          borderRadius: 16,
           padding: const EdgeInsets.all(4),
-          decoration: BoxDecoration(
-            color: AppColors.inputSurface,
-            borderRadius: BorderRadius.circular(24),
-          ),
           child: Row(
             children: [
               for (final entry in const [
@@ -285,23 +295,20 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       padding: const EdgeInsets.symmetric(vertical: 8),
                       decoration: BoxDecoration(
                         color: _mode == entry.$1
-                            ? AppColors.secondaryAccent.withValues(alpha: 0.16)
+                            ? AppColors.secondaryAccent
                             : Colors.transparent,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: _mode == entry.$1
-                              ? AppColors.secondaryAccent
-                              : Colors.transparent,
-                        ),
+                        borderRadius: BorderRadius.circular(12),
                       ),
                       child: Center(
                         child: Text(
                           entry.$2,
                           style: TextStyle(
                             fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
+                            fontWeight: _mode == entry.$1
+                                ? FontWeight.w700
+                                : FontWeight.w500,
                             color: _mode == entry.$1
-                                ? AppColors.secondaryAccent
+                                ? AppColors.textOnPastel
                                 : AppColors.textMuted,
                           ),
                         ),
@@ -319,12 +326,9 @@ class _SummaryScreenState extends State<SummaryScreen> {
             onChanged: _changeGranularity,
           )
         else if (_mode == SummaryRangeMode.month)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: AppColors.inputSurface,
-              borderRadius: BorderRadius.circular(18),
-            ),
+          LiquidGlassBox(
+            borderRadius: 16,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -332,7 +336,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   onPressed: () => _stepMonth(-1),
                   icon: const Icon(
                     Icons.chevron_left_rounded,
-                    color: AppColors.primaryAccent,
+                    color: AppColors.secondaryAccent,
                   ),
                 ),
                 InkWell(
@@ -351,14 +355,14 @@ class _SummaryScreenState extends State<SummaryScreen> {
                           style: const TextStyle(
                             color: AppColors.textPrimary,
                             fontSize: 15,
-                            fontWeight: FontWeight.bold,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                         const SizedBox(width: 6),
                         const Icon(
                           Icons.calendar_month_outlined,
                           size: 16,
-                          color: AppColors.primaryAccent,
+                          color: AppColors.secondaryAccent,
                         ),
                       ],
                     ),
@@ -368,19 +372,16 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   onPressed: () => _stepMonth(1),
                   icon: const Icon(
                     Icons.chevron_right_rounded,
-                    color: AppColors.primaryAccent,
+                    color: AppColors.secondaryAccent,
                   ),
                 ),
               ],
             ),
           )
         else if (_mode == SummaryRangeMode.year)
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-            decoration: BoxDecoration(
-              color: AppColors.inputSurface,
-              borderRadius: BorderRadius.circular(18),
-            ),
+          LiquidGlassBox(
+            borderRadius: 16,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -388,7 +389,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   onPressed: () => _stepYear(-1),
                   icon: const Icon(
                     Icons.chevron_left_rounded,
-                    color: AppColors.primaryAccent,
+                    color: AppColors.secondaryAccent,
                   ),
                 ),
                 Text(
@@ -396,14 +397,14 @@ class _SummaryScreenState extends State<SummaryScreen> {
                   style: const TextStyle(
                     color: AppColors.textPrimary,
                     fontSize: 15,
-                    fontWeight: FontWeight.bold,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
                 IconButton(
                   onPressed: () => _stepYear(1),
                   icon: const Icon(
                     Icons.chevron_right_rounded,
-                    color: AppColors.primaryAccent,
+                    color: AppColors.secondaryAccent,
                   ),
                 ),
               ],
@@ -417,7 +418,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
     final s = AppSettings.instance;
     final width = MediaQuery.sizeOf(context).width;
     final hPad = width < 360 ? 16.0 : 20.0;
-    final donutSize = (width * 0.5).clamp(150.0, 210.0).toDouble();
+    final donutSize = (width * 0.50).clamp(165.0, 215.0).toDouble();
     final masked = s.hideBalances && !_revealMasked;
 
     return Align(
@@ -425,256 +426,258 @@ class _SummaryScreenState extends State<SummaryScreen> {
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 640),
         child: RefreshIndicator(
-          color: AppColors.primaryAccent,
+          color: AppColors.secondaryAccent,
           backgroundColor: AppColors.inputSurface,
           onRefresh: _refresh,
           child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 32),
+            physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics(),
+            ),
+            padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 110),
             children: [
               _buildTimelineControls(),
               if (_loading && _remoteReport == null) ...[
                 const SizedBox(height: 8),
                 const LinearProgressIndicator(
                   minHeight: 2,
-                  color: AppColors.primaryAccent,
+                  color: AppColors.secondaryAccent,
                   backgroundColor: Colors.transparent,
                 ),
               ],
               const SizedBox(height: 16),
-              _totalCard(s, report, masked),
-              SummaryCard(
-                title: 'Where your money goes',
-                trailing: report.byCategory.isNotEmpty
-                    ? const Text(
-                        'Personal expenses',
-                        style: TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 11.5,
-                        ),
-                      )
-                    : null,
-                child: report.byCategory.isEmpty
-                    ? _empty()
-                    : Column(
-                        children: [
-                          Center(
-                            child: DonutChart(
-                              size: donutSize,
-                              centerTop: '${report.txCount} spends',
-                              centerBottom: _fmt(s, report.totalSpent),
-                              slices: [
-                                for (final c in report.byCategory)
-                                  DonutSlice(
-                                    c.amount,
-                                    ExpenseCategories.of(c.key).color,
-                                  ),
-                              ],
+
+              // 1. Pastel Hero Total Spend Card
+              _pastelTotalCard(s, report, masked),
+              const SizedBox(height: 14),
+
+              // 2. Interactive 3D Isometric Bar Chart Card
+              Scroll3dCard(
+                child: SummaryCard(
+                  title: '3D Spending Trend',
+                  trailing: Text(
+                    report.windowLabel,
+                    style: const TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                  child: TrendBarChart(
+                    key: ValueKey(
+                        '${_mode.name}-${_granularity.name}-$_selectedYear-$_selectedMonth-${report.totalSpent}'),
+                    labels: [for (final b in report.buckets) b.label],
+                    series: [
+                      ChartSeries(
+                        name: 'Spent',
+                        color: AppColors.secondaryAccent,
+                        values: [for (final b in report.buckets) b.amount],
+                      ),
+                    ],
+                    benchmarkValue: report.periodBudget,
+                    benchmarkLabel: '${_granularity.label} target',
+                    format: (v) => _fmt(s, v),
+                    compact: masked ? (_) => '••' : s.compact,
+                  ),
+                ),
+              ),
+
+              // 3. Interactive 3D Beveled Donut + Pastel Category Breakdown
+              Scroll3dCard(
+                child: SummaryCard(
+                  title: 'Category Breakdown',
+                  trailing: const Text(
+                    'Tap ring or bar',
+                    style: TextStyle(
+                      color: AppColors.primaryAccent,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  child: report.byCategory.isEmpty
+                      ? _empty()
+                      : Column(
+                          children: [
+                            Center(
+                              child: DonutChart(
+                                size: donutSize,
+                                centerTop: '${report.txCount} spends',
+                                centerBottom: _fmt(s, report.totalSpent),
+                                formatValue: (v) => _fmt(s, v),
+                                onSliceSelected: (idx) {
+                                  setState(
+                                      () => _highlightedCategoryIdx = idx);
+                                },
+                                slices: [
+                                  for (int i = 0;
+                                      i < report.byCategory.length;
+                                      i++)
+                                    DonutSlice(
+                                      report.byCategory[i].amount,
+                                      _pastelForIndex(i),
+                                      label: report.byCategory[i].key,
+                                    ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 16),
-                          RankedBars(
-                            total: report.totalSpent,
-                            format: (v) => _fmt(s, v),
-                            items: [
-                              for (final c in report.byCategory)
-                                RankedItem(
-                                  label: c.key,
-                                  subtitle:
-                                      '${c.count} ${c.count == 1 ? 'spend' : 'spends'} · avg ${_fmt(s, c.avgAmount)}',
-                                  value: c.amount,
-                                  color: ExpenseCategories.of(c.key).color,
-                                  icon: ExpenseCategories.of(c.key).icon,
-                                  onTap: () => Navigator.push(
-                                    context,
-                                    MaterialPageRoute(
-                                      builder: (_) => CategoryDetailScreen(
-                                        category: c.key,
-                                        initialMode: _mode,
-                                        initialGranularity: _granularity,
-                                        initialYear: _selectedYear,
-                                        initialMonth: _selectedMonth,
+                            const SizedBox(height: 18),
+                            RankedBars(
+                              total: report.totalSpent,
+                              format: (v) => _fmt(s, v),
+                              items: [
+                                for (int i = 0;
+                                    i < report.byCategory.length;
+                                    i++)
+                                  RankedItem(
+                                    label: report.byCategory[i].key,
+                                    subtitle:
+                                        '${report.byCategory[i].count} ${report.byCategory[i].count == 1 ? 'spend' : 'spends'} · avg ${_fmt(s, report.byCategory[i].avgAmount)}',
+                                    value: report.byCategory[i].amount,
+                                    color: (_highlightedCategoryIdx == null ||
+                                            _highlightedCategoryIdx == i)
+                                        ? _pastelForIndex(i)
+                                        : _pastelForIndex(i)
+                                            .withValues(alpha: 0.35),
+                                    icon: ExpenseCategories.of(
+                                            report.byCategory[i].key)
+                                        .icon,
+                                    onTap: () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute(
+                                        builder: (_) => CategoryDetailScreen(
+                                          category: report.byCategory[i].key,
+                                          initialMode: _mode,
+                                          initialGranularity: _granularity,
+                                          initialYear: _selectedYear,
+                                          initialMonth: _selectedMonth,
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          const Text(
-                            'Tap any category to see who you paid & change categories.',
-                            style: TextStyle(
-                              color: AppColors.textMuted,
-                              fontSize: 12,
+                              ],
                             ),
-                          ),
-                        ],
-                      ),
+                          ],
+                        ),
+                ),
               ),
+
+              // 4. Weekday vs Weekend 3D Rhythm Comparison Card
+              if (report.weekdayAvg > 0 || report.weekendAvg > 0)
+                Scroll3dCard(child: _weekdayVsWeekendCard(s, report)),
+
+              // 5. Baseline Bills & Transfers (Excluded from daily burn)
               if (report.byNonExpenseCategory.isNotEmpty)
-                SummaryCard(
-                  title: 'Baseline Bills & Transfers',
-                  trailing: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.warning.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: const Text(
-                      'Excluded from daily spend',
-                      style: TextStyle(
-                        color: AppColors.warning,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
+                Scroll3dCard(
+                  child: SummaryCard(
+                    title: 'Baseline Bills & Transfers',
+                    trailing: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
                       ),
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '${_fmt(s, report.nonExpenseTotal)} across ${report.nonExpenseCount} ${report.nonExpenseCount == 1 ? 'payment' : 'payments'} (fixed Baseline bills & transfers) — recorded without inflating your daily budget burn.',
-                        style: const TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 12.5,
-                          height: 1.38,
+                      decoration: BoxDecoration(
+                        color: AppColors.tertiaryAccent.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Text(
+                        'Excluded',
+                        style: TextStyle(
+                          color: AppColors.tertiaryAccent,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      const SizedBox(height: 12),
-                      RankedBars(
-                        total: report.nonExpenseTotal,
-                        format: (v) => _fmt(s, v),
-                        items: [
-                          for (final c in report.byNonExpenseCategory)
-                            RankedItem(
-                              label: c.key,
-                              subtitle:
-                                  '${c.count} ${c.count == 1 ? 'payment' : 'payments'} · avg ${_fmt(s, c.avgAmount)}',
-                              value: c.amount,
-                              color: ExpenseCategories.of(c.key).color,
-                              icon: ExpenseCategories.of(c.key).icon,
-                              onTap: () => Navigator.push(
-                                context,
-                                MaterialPageRoute(
-                                  builder: (_) => CategoryDetailScreen(
-                                    category: c.key,
-                                    initialMode: _mode,
-                                    initialGranularity: _granularity,
-                                    initialYear: _selectedYear,
-                                    initialMonth: _selectedMonth,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${_fmt(s, report.nonExpenseTotal)} across ${report.nonExpenseCount} ${report.nonExpenseCount == 1 ? 'payment' : 'payments'} recorded separately from daily spend.',
+                          style: const TextStyle(
+                            color: AppColors.textMuted,
+                            fontSize: 12.5,
+                            height: 1.38,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        RankedBars(
+                          total: report.nonExpenseTotal,
+                          format: (v) => _fmt(s, v),
+                          items: [
+                            for (int i = 0;
+                                i < report.byNonExpenseCategory.length;
+                                i++)
+                              RankedItem(
+                                label: report.byNonExpenseCategory[i].key,
+                                subtitle:
+                                    '${report.byNonExpenseCategory[i].count} ${report.byNonExpenseCategory[i].count == 1 ? 'payment' : 'payments'}',
+                                value: report.byNonExpenseCategory[i].amount,
+                                color: AppColors.tertiaryAccent,
+                                icon: ExpenseCategories.of(
+                                        report.byNonExpenseCategory[i].key)
+                                    .icon,
+                                onTap: () => Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => CategoryDetailScreen(
+                                      category:
+                                          report.byNonExpenseCategory[i].key,
+                                      initialMode: _mode,
+                                      initialGranularity: _granularity,
+                                      initialYear: _selectedYear,
+                                      initialMonth: _selectedMonth,
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      const Text(
-                        'Tap any category above to inspect recipients, trends & receipts.',
-                        style: TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 12,
+                          ],
                         ),
-                      ),
-                    ],
-                  ),
-                ),
-              SummaryCard(
-                title: 'Spending trend',
-                trailing: Text(
-                  report.windowLabel,
-                  style: const TextStyle(
-                    color: AppColors.textMuted,
-                    fontSize: 12,
-                  ),
-                ),
-                child: TrendBarChart(
-                  key: ValueKey(
-                      '${_mode.name}-${_granularity.name}-$_selectedYear-$_selectedMonth-${report.totalSpent}'),
-                  labels: [for (final b in report.buckets) b.label],
-                  series: [
-                    ChartSeries(
-                      name: 'Spent',
-                      color: AppColors.primaryAccent,
-                      values: [for (final b in report.buckets) b.amount],
+                      ],
                     ),
-                  ],
-                  benchmarkValue: report.periodBudget,
-                  benchmarkLabel: '${_granularity.label} target',
-                  format: (v) => _fmt(s, v),
-                  compact: masked ? (_) => '••' : s.compact,
+                  ),
                 ),
-              ),
+
+              // 6. Top Merchants
               if (report.byMerchant.isNotEmpty)
-                SummaryCard(
-                  title: 'Top places you spend',
-                  trailing: const Text(
-                    'Tap to change category',
-                    style: TextStyle(
-                      color: AppColors.primaryAccent,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
+                Scroll3dCard(
+                  child: SummaryCard(
+                    title: 'Top Payees',
+                    trailing: const Text(
+                      'Tap to edit',
+                      style: TextStyle(
+                        color: AppColors.secondaryAccent,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: RankedBars(
+                      total: report.totalSpent,
+                      format: (v) => _fmt(s, v),
+                      items: [
+                        for (int i = 0;
+                            i < math.min(5, report.byMerchant.length);
+                            i++)
+                          RankedItem(
+                            label: report.byMerchant[i].key,
+                            subtitle:
+                                '${report.byMerchant[i].count} ${report.byMerchant[i].count == 1 ? 'payment' : 'payments'} · avg ${_fmt(s, report.byMerchant[i].avgAmount)}',
+                            value: report.byMerchant[i].amount,
+                            color: _pastelForIndex(i),
+                            onTap: () => showMerchantRecategorizeSheet(
+                              context,
+                              merchant: report.byMerchant[i].key,
+                              txCount: report.byMerchant[i].count,
+                              totalAmount: report.byMerchant[i].amount,
+                            ),
+                          ),
+                      ],
                     ),
                   ),
-                  child: RankedBars(
-                    total: report.totalSpent,
-                    format: (v) => _fmt(s, v),
-                    items: [
-                      for (final m in report.byMerchant.take(5))
-                        RankedItem(
-                          label: m.key,
-                          subtitle:
-                              '${m.count} ${m.count == 1 ? 'payment' : 'payments'} · avg ${_fmt(s, m.avgAmount)}',
-                          value: m.amount,
-                          color: AppColors.secondaryAccent,
-                          onTap: () => showMerchantRecategorizeSheet(
-                            context,
-                            merchant: m.key,
-                            txCount: m.count,
-                            totalAmount: m.amount,
-                          ),
-                        ),
-                    ],
-                  ),
                 ),
-              if (report.byNonExpenseMerchant.isNotEmpty)
-                SummaryCard(
-                  title: 'Top Baseline bills & recipients',
-                  trailing: const Text(
-                    'Tap to recategorize',
-                    style: TextStyle(
-                      color: AppColors.warning,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  child: RankedBars(
-                    total: report.nonExpenseTotal,
-                    format: (v) => _fmt(s, v),
-                    items: [
-                      for (final m in report.byNonExpenseMerchant.take(5))
-                        RankedItem(
-                          label: m.key,
-                          subtitle:
-                              '${m.count} ${m.count == 1 ? 'payment' : 'payments'} · avg ${_fmt(s, m.avgAmount)}',
-                          value: m.amount,
-                          color: AppColors.warning,
-                          onTap: () => showMerchantRecategorizeSheet(
-                            context,
-                            merchant: m.key,
-                            txCount: m.count,
-                            totalAmount: m.amount,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              if (report.bySource.isNotEmpty) _sourceBreakdownCard(s, report),
+
+              // 7. Auto-Capture Sources & Smart Takeaways
+              if (report.bySource.isNotEmpty)
+                Scroll3dCard(child: _sourceBreakdownCard(s, report)),
               if (report.totalSpent > 0 || report.nonExpenseTotal > 0)
-                _insightsCard(s, report),
+                Scroll3dCard(child: _insightsCard(s, report)),
             ],
           ),
         ),
@@ -694,33 +697,36 @@ class _SummaryScreenState extends State<SummaryScreen> {
     );
   }
 
-  Widget _totalCard(AppSettings s, SummaryReport report, bool masked) {
+  Widget _pastelTotalCard(AppSettings s, SummaryReport report, bool masked) {
     final last = report.currentBucketSpent;
     final pct = report.changePct;
 
-    Widget? change;
+    String? trendText;
     if (pct != null) {
       final up = pct > 0;
-      change = Text(
-        '${report.currentLabel} ${_fmt(s, last)} · '
-        '${up ? '↑' : '↓'} ${pct.abs()}% vs ${report.previousLabel}',
-        style: TextStyle(
-          color: up ? AppColors.danger : AppColors.success,
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
-        ),
-      );
+      trendText =
+          '${report.currentLabel} ${_fmt(s, last)} · ${up ? '↑' : '↓'} ${pct.abs()}% vs ${report.previousLabel}';
     } else if (_mode == SummaryRangeMode.recent && last > 0) {
-      change = Text(
-        '${report.currentLabel} ${_fmt(s, last)}',
-        style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
-      );
+      trendText = '${report.currentLabel} ${_fmt(s, last)}';
     }
 
-    final target = report.periodBudget;
-    final overTarget = target != null && target > 0 && last > target;
-
-    return SummaryCard(
+    return Container(
+      padding: const EdgeInsets.all(22),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(26),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: AppColors.mintCardGradient,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: AppColors.primaryAccent.withValues(alpha: 0.16),
+            blurRadius: 24,
+            offset: const Offset(0, 10),
+          ),
+        ],
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -728,121 +734,65 @@ class _SummaryScreenState extends State<SummaryScreen> {
             children: [
               Expanded(
                 child: Text(
-                  'Total spent · ${report.windowLabel}',
-                  style: const TextStyle(
-                    color: AppColors.textMuted,
-                    fontSize: 13,
+                  'TOTAL SPENT · ${report.windowLabel.toUpperCase()}',
+                  style: TextStyle(
+                    color: AppColors.textOnPastel.withValues(alpha: 0.72),
+                    fontSize: 11,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.1,
                   ),
                 ),
               ),
               if (s.hideBalances)
-                InkWell(
-                  borderRadius: BorderRadius.circular(20),
+                GestureDetector(
                   onTap: () => setState(() => _revealMasked = !_revealMasked),
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(
-                      masked
-                          ? Icons.visibility_outlined
-                          : Icons.visibility_off_outlined,
-                      size: 18,
-                      color: AppColors.textMuted,
-                    ),
+                  child: Icon(
+                    masked
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                    size: 17,
+                    color: AppColors.textOnPastel,
                   ),
                 ),
             ],
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 10),
           FittedBox(
             fit: BoxFit.scaleDown,
             child: Text(
               _fmt(s, report.totalSpent),
-              style: const TextStyle(
-                color: AppColors.textPrimary,
+              style: AppText.displayFont(
                 fontSize: 34,
-                fontWeight: FontWeight.bold,
+                color: AppColors.textOnPastel,
+                letterSpacing: -0.8,
+                tabular: true,
               ),
             ),
           ),
           const SizedBox(height: 6),
           Text(
-            'Average ${_fmt(s, report.avgPerBucket)} per ${report.unit} · ${report.txCount} personal ${report.txCount == 1 ? 'spend' : 'spends'}',
-            style: const TextStyle(color: AppColors.textMuted, fontSize: 13),
-          ),
-          if (change != null) ...[
-            const SizedBox(height: 6),
-            change,
-          ],
-          if (report.nonExpenseTotal > 0) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: AppColors.background.withValues(alpha: 0.7),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.06),
-                ),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.swap_horiz_rounded,
-                    size: 16,
-                    color: AppColors.warning,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'Plus ${_fmt(s, report.nonExpenseTotal)} in Baseline bills & transfers · Total outflow ${_fmt(s, report.totalOutflow)}',
-                      style: const TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+            'Avg ${_fmt(s, report.avgPerBucket)} per ${report.unit} · ${report.txCount} ${report.txCount == 1 ? 'spend' : 'spends'}',
+            style: TextStyle(
+              color: AppColors.textOnPastel.withValues(alpha: 0.75),
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
             ),
-          ],
-          if (target != null && target > 0) ...[
-            const SizedBox(height: 12),
+          ),
+          if (trendText != null) ...[
+            const SizedBox(height: 10),
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
-                color: (overTarget ? AppColors.danger : AppColors.success)
-                    .withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: (overTarget ? AppColors.danger : AppColors.success)
-                      .withValues(alpha: 0.35),
-                ),
+                color: AppColors.textOnPastel.withValues(alpha: 0.08),
+                borderRadius: BorderRadius.circular(10),
               ),
-              child: Row(
-                children: [
-                  Icon(
-                    overTarget
-                        ? Icons.warning_amber_rounded
-                        : Icons.check_circle_outline_rounded,
-                    size: 16,
-                    color: overTarget ? AppColors.danger : AppColors.success,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      overTarget
-                          ? '${report.currentLabel} exceeded your ${_fmt(s, target)} ${report.unit} budget by ${_fmt(s, last - target)}'
-                          : '${report.currentLabel} is within your ${_fmt(s, target)} ${report.unit} budget (${_fmt(s, target - last)} left)',
-                      style: TextStyle(
-                        color:
-                            overTarget ? AppColors.danger : AppColors.success,
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
+              child: Text(
+                trendText,
+                style: const TextStyle(
+                  color: AppColors.textOnPastel,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ),
           ],
@@ -851,9 +801,104 @@ class _SummaryScreenState extends State<SummaryScreen> {
     );
   }
 
+  Widget _weekdayVsWeekendCard(AppSettings s, SummaryReport report) {
+    final maxDaily = math.max(report.weekdayAvg, report.weekendAvg);
+    final wdRatio = maxDaily > 0 ? (report.weekdayAvg / maxDaily) : 0.0;
+    final weRatio = maxDaily > 0 ? (report.weekendAvg / maxDaily) : 0.0;
+    final weekendHigher = report.weekendAvg > report.weekdayAvg;
+
+    return SummaryCard(
+      title: 'Spending Rhythm',
+      trailing: Text(
+        weekendHigher ? 'Weekend heavy' : 'Weekday steady',
+        style: TextStyle(
+          color: weekendHigher
+              ? AppColors.secondaryAccent
+              : AppColors.primaryAccent,
+          fontSize: 11.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: _rhythmPill(
+              label: 'Weekdays (Mon–Fri)',
+              amount: '${_fmt(s, report.weekdayAvg)}/day',
+              ratio: wdRatio,
+              gradient: AppColors.mintCardGradient,
+              barColor: AppColors.primaryAccent,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _rhythmPill(
+              label: 'Weekends (Sat–Sun)',
+              amount: '${_fmt(s, report.weekendAvg)}/day',
+              ratio: weRatio,
+              gradient: AppColors.voltCardGradient,
+              barColor: AppColors.secondaryAccent,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _rhythmPill({
+    required String label,
+    required String amount,
+    required double ratio,
+    required List<Color> gradient,
+    required Color barColor,
+  }) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: AppColors.background.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.hairline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(
+              color: AppColors.textMuted,
+              fontSize: 11.5,
+            ),
+          ),
+          const SizedBox(height: 6),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              amount,
+              style: AppText.displayFont(
+                fontSize: 16,
+                color: barColor,
+                tabular: true,
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: ratio.clamp(0.05, 1.0),
+              minHeight: 6,
+              backgroundColor: AppColors.elevatedSurface,
+              valueColor: AlwaysStoppedAnimation<Color>(barColor),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _sourceBreakdownCard(AppSettings s, SummaryReport report) {
     return SummaryCard(
-      title: 'How expenses were captured',
+      title: 'Capture Channels',
       child: Column(
         children: [
           for (final src in report.bySource)
@@ -861,14 +906,22 @@ class _SummaryScreenState extends State<SummaryScreen> {
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Row(
                 children: [
-                  Icon(
-                    src.source.contains('upi')
-                        ? Icons.notifications_active_outlined
-                        : src.source.contains('sms')
-                            ? Icons.sms_outlined
-                            : Icons.edit_note_rounded,
-                    size: 18,
-                    color: AppColors.primaryAccent,
+                  Container(
+                    width: 30,
+                    height: 30,
+                    decoration: const BoxDecoration(
+                      color: AppColors.primaryAccent,
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      src.source.contains('upi')
+                          ? Icons.notifications_active_outlined
+                          : src.source.contains('sms')
+                              ? Icons.sms_outlined
+                              : Icons.edit_note_rounded,
+                      size: 15,
+                      color: AppColors.textOnPastel,
+                    ),
                   ),
                   const SizedBox(width: 10),
                   Expanded(
@@ -887,6 +940,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
                       color: AppColors.textMuted,
                       fontSize: 13,
                       fontWeight: FontWeight.w600,
+                      fontFeatures: [FontFeature.tabularFigures()],
                     ),
                   ),
                 ],
@@ -915,19 +969,19 @@ class _SummaryScreenState extends State<SummaryScreen> {
       lines.add(
         _InsightLine(
           Icons.pie_chart_rounded,
-          '${topCat.key} leads your spending at ${topCat.sharePct}% (${_fmt(s, topCat.amount)} across ${topCat.count} spends).',
+          '${topCat.key} leads your spending at ${topCat.sharePct}% (${_fmt(s, topCat.amount)}).',
         ),
       );
       lines.add(
         _InsightLine(
           Icons.storefront_rounded,
-          '${topMerchant.key} is your #1 payee (${_fmt(s, topMerchant.amount)}, avg ${_fmt(s, topMerchant.avgAmount)} per payment).',
+          '${topMerchant.key} is your #1 payee (${_fmt(s, topMerchant.amount)}).',
         ),
       );
       lines.add(
         _InsightLine(
           Icons.bar_chart_rounded,
-          'Peak ${report.unit}: ${report.buckets[peakIdx].label} with ${_fmt(s, report.buckets[peakIdx].amount)}.',
+          'Peak ${report.unit}: ${report.buckets[peakIdx].label} (${_fmt(s, report.buckets[peakIdx].amount)}).',
         ),
       );
       if (report.weekdayAvg > 0 || report.weekendAvg > 0) {
@@ -942,18 +996,8 @@ class _SummaryScreenState extends State<SummaryScreen> {
       }
     }
 
-    if (report.byNonExpenseCategory.isNotEmpty) {
-      final topTransferCat = report.byNonExpenseCategory.first;
-      lines.add(
-        _InsightLine(
-          Icons.swap_horiz_rounded,
-          '${topTransferCat.key} accounts for ${_fmt(s, topTransferCat.amount)} (${topTransferCat.sharePct}% of your Baseline bills & transfers).',
-        ),
-      );
-    }
-
     return SummaryCard(
-      title: 'Smart insights',
+      title: 'Key Takeaways',
       child: Column(
         children: [
           for (final line in lines)
@@ -962,7 +1006,7 @@ class _SummaryScreenState extends State<SummaryScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(line.icon, size: 18, color: AppColors.primaryAccent),
+                  Icon(line.icon, size: 18, color: AppColors.secondaryAccent),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(

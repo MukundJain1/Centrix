@@ -37,6 +37,12 @@ class AppSettings extends ChangeNotifier {
 
   // Notifications & Tone
   NotificationTone notificationTone = NotificationTone.friendly;
+
+  /// true  → every notification picks a fresh message from the tone's bank
+  ///         (never the same line twice in a row).
+  /// false → always the classic, single message for the tone.
+  bool notificationVariety = true;
+
   bool autoCaptureNotifications = true;
 
   bool budgetAlerts = true;
@@ -108,6 +114,8 @@ class AppSettings extends ChangeNotifier {
 
   void setNotificationTone(NotificationTone v) =>
       _update(() => notificationTone = v, pushServer: false);
+  void setNotificationVariety(bool v) =>
+      _update(() => notificationVariety = v, pushServer: false);
   void setAutoCaptureNotifications(bool v) =>
       _update(() => autoCaptureNotifications = v, pushServer: false);
   void setBudgetAlerts(bool v) => _update(() => budgetAlerts = v);
@@ -144,6 +152,10 @@ class AppSettings extends ChangeNotifier {
     }
   }
 
+  // NOTE: `notificationVariety` and the message bank
+  // (NotificationMessageBank.instance.export()) still need to be passed to the
+  // native Android notifier for the real notifications to rotate. See the
+  // wiring note in the chat; this call is unchanged until the bridge is updated.
   Future<void> _syncNativeNotificationConfig() {
     return UpiListenerBridge.instance.syncNotificationConfig(
       tone: notificationTone.name,
@@ -182,6 +194,7 @@ class AppSettings extends ChangeNotifier {
         await _api.send('POST', '/v1/settings/reset') as Map<String, dynamic>;
     _applyServerJson(body);
     notificationTone = NotificationTone.friendly;
+    notificationVariety = true;
     autoCaptureNotifications = true;
     milestoneAlerts = true;
     hideNotificationAmounts = true;
@@ -269,6 +282,8 @@ class AppSettings extends ChangeNotifier {
         p.getInt('st_notif_tone'),
         notificationTone,
       );
+      notificationVariety =
+          p.getBool('st_notif_variety') ?? notificationVariety;
       autoCaptureNotifications =
           p.getBool('st_auto_capture_notif') ?? autoCaptureNotifications;
       budgetAlerts = p.getBool('st_alerts') ?? budgetAlerts;
@@ -324,6 +339,7 @@ class AppSettings extends ChangeNotifier {
       await p.setInt('st_week_start', weekStart.index);
       await p.setInt('st_calendar_view', defaultCalendarView.index);
       await p.setInt('st_notif_tone', notificationTone.index);
+      await p.setBool('st_notif_variety', notificationVariety);
       await p.setBool('st_auto_capture_notif', autoCaptureNotifications);
       await p.setBool('st_alerts', budgetAlerts);
       await p.setInt('st_threshold', alertThreshold);

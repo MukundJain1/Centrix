@@ -3,10 +3,6 @@ import 'package:pinput/pinput.dart';
 
 import '../../../core/theme/colors.dart';
 
-/// Styled Pinput used for both the PIN (obscured) and the OTP (visible).
-///
-/// Box size adapts to the available width, so 4 PIN boxes or 6 OTP boxes fit
-/// on narrow phones as well as larger ones.
 class AuthPinput extends StatelessWidget {
   const AuthPinput({
     super.key,
@@ -38,19 +34,19 @@ class AuthPinput extends StatelessWidget {
         final boxWidth = ((available - minGap * (length - 1)) / length)
             .clamp(36.0, maxBoxWidth)
             .toDouble();
-        final boxHeight = (boxWidth * 1.1).clamp(46.0, 60.0).toDouble();
+        final boxHeight = (boxWidth * 1.1).clamp(46.0, 58.0).toDouble();
 
         final base = PinTheme(
           width: boxWidth,
           height: boxHeight,
-          textStyle: TextStyle(
+          textStyle: AppText.displayFont(
             fontSize: boxWidth < 44 ? 20 : 24,
-            color: AppColors.textPrimary,
+            tabular: true,
           ),
           decoration: BoxDecoration(
-            color: AppColors.inputSurface,
+            color: AppColors.background.withValues(alpha: 0.72),
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.05)),
+            border: Border.all(color: AppColors.hairline),
           ),
         );
 
@@ -63,18 +59,18 @@ class AuthPinput extends StatelessWidget {
             obscureText: obscure,
             obscuringWidget: const Text(
               '●',
-              style: TextStyle(color: AppColors.textPrimary, fontSize: 20),
+              style: TextStyle(color: AppColors.secondaryAccent, fontSize: 18),
             ),
             keyboardType: TextInputType.number,
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             defaultPinTheme: base,
             focusedPinTheme: base.copyWith(
               decoration: base.decoration!.copyWith(
-                border: Border.all(color: AppColors.primaryAccent, width: 1.5),
+                border: Border.all(color: AppColors.secondaryAccent, width: 1.6),
                 boxShadow: [
                   BoxShadow(
-                    color: AppColors.primaryAccent.withValues(alpha: 0.15),
-                    blurRadius: 8,
+                    color: AppColors.secondaryAccent.withValues(alpha: 0.18),
+                    blurRadius: 10,
                   ),
                 ],
               ),

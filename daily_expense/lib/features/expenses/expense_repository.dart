@@ -304,10 +304,23 @@ class ExpenseRepository extends ChangeNotifier {
     required Uint8List bytes,
     required String filename,
     String? password,
+    void Function(StatementScanProgress progress)? onProgress,
   }) async {
     final offsetMinutes = DateTime.now().timeZoneOffset.inMinutes;
-    final body = await _api.uploadFile(
-      '/v1/transactions/import/preview',
+
+    onProgress?.call(
+      const StatementScanProgress(
+        label: 'Uploading statement...',
+        done: 0,
+        total: 0,
+        pct: 0,
+        found: 0,
+        finished: false,
+      ),
+    );
+
+    final startBody = await _api.uploadFile(
+      '/v1/transactions/import/preview/start',
       bytes: bytes,
       filename: filename,
       fields: {
@@ -315,7 +328,51 @@ class ExpenseRepository extends ChangeNotifier {
         if (password != null && password.isNotEmpty) 'password': password,
       },
     ) as Map<String, dynamic>;
-    return StatementPreview.fromJson(body);
+
+    final jobId = startBody['job_id'] as String;
+    final initialPages = (startBody['total_pages'] as num?)?.toInt() ?? 0;
+
+    onProgress?.call(
+      StatementScanProgress(
+        label: initialPages > 0 ? 'Reading pages' : 'Reading statement...',
+        done: 0,
+        total: initialPages,
+        pct: 5,
+        found: 0,
+        finished: false,
+      ),
+    );
+
+    while (true) {
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      final statusBody = await _api.send(
+        'GET',
+        '/v1/transactions/import/preview/status/$jobId',
+      ) as Map<String, dynamic>;
+
+      final status = statusBody['status'] as String? ?? 'running';
+      final label = statusBody['label'] as String? ?? 'Reading statement...';
+      final done = (statusBody['done'] as num?)?.toInt() ?? 0;
+      final total = (statusBody['total'] as num?)?.toInt() ?? 0;
+      final pct = (statusBody['pct'] as num?)?.toInt() ?? 0;
+      final found = (statusBody['found'] as num?)?.toInt() ?? 0;
+
+      onProgress?.call(
+        StatementScanProgress(
+          label: label,
+          done: done,
+          total: total,
+          pct: pct,
+          found: found,
+          finished: status == 'done',
+        ),
+      );
+
+      if (status == 'done') {
+        final result = statusBody['result'] as Map<String, dynamic>;
+        return StatementPreview.fromJson(result);
+      }
+    }
   }
 
   Future<StatementConfirmResult> confirmBankStatement(

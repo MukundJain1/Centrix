@@ -5,12 +5,6 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/colors.dart';
 import 'auth_scale.dart';
 
-/// Glowing background + keyboard-aware, scrollable, width-limited content.
-///
-/// Use it as the body of a Scaffold with `resizeToAvoidBottomInset: false`.
-/// This widget lifts the content above the keyboard itself, keeps it inside
-/// the safe area (so it never goes under the status bar), and centres it when
-/// there is spare room.
 class AuthBackground extends StatelessWidget {
   const AuthBackground({
     super.key,
@@ -19,23 +13,29 @@ class AuthBackground extends StatelessWidget {
   });
 
   final Widget child;
-
-  /// Where the content sits when there is spare vertical room.
-  /// Alignment(0, -0.3) sits a little above the middle.
   final Alignment contentAlignment;
 
   @override
   Widget build(BuildContext context) {
     final mq = MediaQuery.of(context);
     final sc = AuthScale.of(context);
-    final hPad = mq.size.width < 360 ? 16.0 : 24.0;
-    final vPad = sc.gap(24);
+    final hPad = mq.size.width < 360 ? 16.0 : 22.0;
+    final vPad = sc.gap(20);
 
     return Stack(
       fit: StackFit.expand,
       children: [
-        Positioned(top: -80, right: -60, child: _glow(280, 0.18)),
-        Positioned(bottom: -100, left: -80, child: _glow(260, 0.10)),
+        const ColoredBox(color: AppColors.background),
+        Positioned(
+          top: -90,
+          right: -70,
+          child: _glow(300, AppColors.primaryAccent.withValues(alpha: 0.16)),
+        ),
+        Positioned(
+          bottom: -110,
+          left: -80,
+          child: _glow(280, AppColors.tertiaryAccent.withValues(alpha: 0.12)),
+        ),
         Padding(
           padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
           child: SafeArea(
@@ -43,6 +43,7 @@ class AuthBackground extends StatelessWidget {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 return SingleChildScrollView(
+                  physics: const BouncingScrollPhysics(),
                   keyboardDismissBehavior:
                       ScrollViewKeyboardDismissBehavior.onDrag,
                   padding:
@@ -68,7 +69,7 @@ class AuthBackground extends StatelessWidget {
     );
   }
 
-  Widget _glow(double size, double alpha) {
+  Widget _glow(double size, Color color) {
     return IgnorePointer(
       child: Container(
         width: size,
@@ -76,10 +77,7 @@ class AuthBackground extends StatelessWidget {
         decoration: BoxDecoration(
           shape: BoxShape.circle,
           gradient: RadialGradient(
-            colors: [
-              AppColors.primaryAccent.withValues(alpha: alpha),
-              Colors.transparent,
-            ],
+            colors: [color, color.withValues(alpha: 0)],
           ),
         ),
       ),

@@ -1,9 +1,9 @@
+import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 
 import '../../../core/theme/colors.dart';
 import 'auth_scale.dart';
 
-/// Primary outlined button with a loading spinner.
 class AuthButton extends StatelessWidget {
   const AuthButton({
     super.key,
@@ -26,30 +26,25 @@ class AuthButton extends StatelessWidget {
         onPressed: loading ? null : onPressed,
         style: ElevatedButton.styleFrom(
           elevation: 0,
-          backgroundColor: AppColors.primaryAccent.withValues(alpha: 0.12),
+          backgroundColor: AppColors.secondaryAccent,
           disabledBackgroundColor:
-              AppColors.primaryAccent.withValues(alpha: 0.06),
-          foregroundColor: AppColors.primaryAccent,
+              AppColors.secondaryAccent.withValues(alpha: 0.38),
+          foregroundColor: AppColors.textOnPastel,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(30),
-            side: const BorderSide(color: AppColors.primaryAccent, width: 1.5),
+            borderRadius: BorderRadius.circular(18),
           ),
         ),
         child: loading
-            ? const SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.2,
-                  color: AppColors.primaryAccent,
-                ),
+            ? const CupertinoActivityIndicator(
+                radius: 10,
+                color: AppColors.textOnPastel,
               )
             : Text(
                 label,
                 style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: 1.0,
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.1,
                 ),
               ),
       ),

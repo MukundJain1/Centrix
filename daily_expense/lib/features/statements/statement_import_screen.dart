@@ -1,11 +1,14 @@
 import 'dart:typed_data';
-
+import 'dart:ui';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/cupertino.dart' show CupertinoSwitch;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-
+import 'package:flutter/services.dart';
 import '../../core/network/api_exception.dart';
 import '../../core/theme/colors.dart';
 import '../../core/utils/app_snackbar.dart';
+import '../../core/widgets/ios_kit.dart';
 import '../expenses/expense.dart';
 import '../expenses/expense_repository.dart';
 import '../settings/app_settings.dart';
@@ -24,9 +27,21 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
   bool _parsing = false;
   bool _saving = false;
   StatementPreview? _preview;
+  final ScrollController _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  // =========================================================================
+  //  LOGIC (unchanged behaviour)
+  // =========================================================================
 
   Future<void> _pickAndParseFile() async {
     if (_parsing || _saving) return;
+    HapticFeedback.lightImpact();
 
     final file = await FilePicker.pickFile(
       type: FileType.custom,
@@ -52,23 +67,64 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
   }) async {
     if (!mounted) return;
     setState(() => _parsing = true);
+
+    final progressNotifier = ValueNotifier<StatementScanProgress>(
+      const StatementScanProgress(
+        label: 'Uploading statement...',
+        done: 0,
+        total: 0,
+        pct: 0,
+        found: 0,
+        finished: false,
+      ),
+    );
+
+    var dialogOpen = true;
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (_) => _StatementScanDialog(
+        filename: filename,
+        progress: progressNotifier,
+      ),
+    );
+
+    void closeDialog() {
+      if (dialogOpen && mounted) {
+        dialogOpen = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
+
     try {
       final result = await ExpenseRepository.instance.previewBankStatement(
         bytes: bytes,
         filename: filename,
         password: password,
+        onProgress: (p) {
+          if (mounted && dialogOpen) {
+            progressNotifier.value = p;
+          }
+        },
       );
       if (!mounted) return;
+      await Future<void>.delayed(const Duration(milliseconds: 260));
+      closeDialog();
+      HapticFeedback.mediumImpact();
       setState(() {
         _parsing = false;
         _preview = result;
       });
     } on ApiException catch (e) {
+      closeDialog();
       if (!mounted) return;
       setState(() => _parsing = false);
 
       if (e.code == 'PDF_PASSWORD_REQUIRED' ||
           e.code == 'INVALID_PDF_PASSWORD') {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        if (!mounted) return;
         final entered = await showModalBottomSheet<String>(
           context: context,
           backgroundColor: Colors.transparent,
@@ -80,7 +136,6 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
           ),
         );
         if (!mounted || entered == null || entered.isEmpty) return;
-        // Let the closing bottom sheet route finish detaching before next request/snackbar.
         await Future<void>.delayed(const Duration(milliseconds: 60));
         if (!mounted) return;
         await _uploadForPreview(
@@ -93,13 +148,19 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
 
       AppSnackbar.error(context, e.message);
     } catch (_) {
+      closeDialog();
       if (!mounted) return;
       setState(() => _parsing = false);
       AppSnackbar.error(context, 'Could not read statement file.');
+    } finally {
+      closeDialog();
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      progressNotifier.dispose();
     }
   }
 
   Future<void> _editRowCategory(StatementRowPreview row) async {
+    HapticFeedback.selectionClick();
     final categories = ExpenseCategories.allWithOther;
     var picked = row.category;
     var remember = row.rememberCategory;
@@ -110,134 +171,84 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
       isScrollControlled: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheetState) {
-          final bottomInset = MediaQuery.viewInsetsOf(ctx).bottom;
-          final hPad = MediaQuery.sizeOf(ctx).width < 360 ? 18.0 : 24.0;
-
-          return Padding(
-            padding: EdgeInsets.only(bottom: bottomInset),
-            child: Container(
-              constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
-              ),
-              decoration: const BoxDecoration(
-                color: AppColors.background,
-                borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-              ),
-              child: SafeArea(
-                top: false,
-                child: SingleChildScrollView(
-                  padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+          return SheetSurface(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  row.merchant,
+                  style: AppText.displayFont(fontSize: 22, letterSpacing: -0.6),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  row.rawNarration,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textMuted,
+                    fontSize: 12.5,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                const SectionLabel('Category'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final cat in categories)
+                      SoftChip(
+                        label: cat.name,
+                        icon: cat.icon,
+                        color: cat.color,
+                        selected: picked == cat.name,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          setSheetState(() => picked = cat.name);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 18),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.28),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(color: AppColors.hairline),
+                  ),
+                  child: Row(
                     children: [
-                      Center(
-                        child: Container(
-                          width: 40,
-                          height: 4,
-                          decoration: BoxDecoration(
-                            color: AppColors.sheetHandle,
-                            borderRadius: BorderRadius.circular(2),
+                      Expanded(
+                        child: Text(
+                          'Always categorize ${row.merchant} as $picked',
+                          style: const TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.3,
                           ),
                         ),
                       ),
-                      const SizedBox(height: 16),
-                      Text(
-                        row.merchant,
-                        style: const TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        row.rawNarration,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 16),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final cat in categories)
-                            ChoiceChip(
-                              avatar: Icon(
-                                cat.icon,
-                                size: 16,
-                                color: picked == cat.name
-                                    ? AppColors.background
-                                    : cat.color,
-                              ),
-                              label: Text(cat.name),
-                              selected: picked == cat.name,
-                              showCheckmark: false,
-                              onSelected: (_) =>
-                                  setSheetState(() => picked = cat.name),
-                              backgroundColor: AppColors.inputSurface,
-                              selectedColor: AppColors.primaryAccent,
-                              labelStyle: TextStyle(
-                                color: picked == cat.name
-                                    ? AppColors.background
-                                    : AppColors.textPrimary,
-                                fontWeight: picked == cat.name
-                                    ? FontWeight.bold
-                                    : FontWeight.w500,
-                                fontSize: 13,
-                              ),
-                            ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      Container(
-                        decoration: BoxDecoration(
-                          color: AppColors.inputSurface,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: SwitchListTile(
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                          ),
-                          activeThumbColor: AppColors.background,
-                          activeTrackColor: AppColors.primaryAccent,
-                          title: Text(
-                            'Always categorize ${row.merchant} as $picked',
-                            style: const TextStyle(
-                              color: AppColors.textPrimary,
-                              fontSize: 13,
-                            ),
-                          ),
-                          value: remember,
-                          onChanged: (v) => setSheetState(() => remember = v),
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      SizedBox(
-                        height: 50,
-                        child: ElevatedButton(
-                          onPressed: () => Navigator.pop(ctx, true),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primaryAccent,
-                            foregroundColor: AppColors.background,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          child: const Text(
-                            'Apply Category',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
+                      const SizedBox(width: 8),
+                      CupertinoSwitch(
+                        value: remember,
+                        activeTrackColor: AppColors.primaryAccent,
+                        onChanged: (v) {
+                          HapticFeedback.selectionClick();
+                          setSheetState(() => remember = v);
+                        },
                       ),
                     ],
                   ),
                 ),
-              ),
+                const SizedBox(height: 20),
+                PrimaryActionButton(
+                  label: 'Apply Category',
+                  color: AppColors.secondaryAccent,
+                  onTap: () => Navigator.pop(ctx, true),
+                ),
+              ],
             ),
           );
         },
@@ -278,6 +289,7 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
       if (!mounted) return;
       setState(() => _saving = false);
 
+      HapticFeedback.mediumImpact();
       final s = AppSettings.instance;
       AppSnackbar.success(
         context,
@@ -295,493 +307,577 @@ class _StatementImportScreenState extends State<StatementImportScreen> {
     }
   }
 
+  // =========================================================================
+  //  UI
+  // =========================================================================
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        automaticallyImplyLeading: !widget.isOnboardingPrompt,
-        iconTheme: const IconThemeData(color: AppColors.primaryAccent),
-        title: Text(
-          widget.isOnboardingPrompt
-              ? 'Jumpstart Your History'
-              : 'Import Bank Statement',
-          style: const TextStyle(
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        actions: [
-          if (widget.isOnboardingPrompt)
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const Text(
-                'Skip',
-                style: TextStyle(
-                  color: AppColors.textMuted,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-        ],
-      ),
-      body: SafeArea(
-        child: _preview == null
-            ? _buildUploadLanding(context)
-            : _buildPreviewList(context, _preview!),
-      ),
-    );
+    final preview = _preview;
+    return preview == null
+        ? _buildUploadLanding(context)
+        : _buildPreviewList(context, preview);
   }
 
   Widget _buildUploadLanding(BuildContext context) {
-    final hPad = MediaQuery.sizeOf(context).width < 360 ? 18.0 : 24.0;
-
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560),
-        child: SingleChildScrollView(
-          padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 32),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(22),
-                decoration: BoxDecoration(
-                  color: AppColors.inputSurface,
-                  borderRadius: BorderRadius.circular(24),
-                  border: Border.all(
-                    color: AppColors.primaryAccent.withValues(alpha: 0.28),
+    return IosPage(
+      title: widget.isOnboardingPrompt ? 'Jumpstart History' : 'Import Statement',
+      controller: _scroll,
+      onBack: widget.isOnboardingPrompt
+          ? null
+          : () => Navigator.of(context).maybePop(),
+      trailing: widget.isOnboardingPrompt
+          ? Pressable(
+              scale: 0.93,
+              onTap: () => Navigator.pop(context, false),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Text(
+                  'Skip',
+                  style: TextStyle(
+                    color: AppColors.textMuted,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 15,
                   ),
                 ),
-                child: Column(
-                  children: [
-                    Container(
-                      width: 60,
-                      height: 60,
-                      decoration: BoxDecoration(
-                        color: AppColors.primaryAccent.withValues(alpha: 0.14),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
+              ),
+            )
+          : null,
+      children: [
+        PastelCard(
+          colors: AppColors.mintCardGradient,
+          radius: 30,
+          padding: const EdgeInsets.all(24),
+          margin: const EdgeInsets.only(bottom: 26),
+          child: Column(
+            children: [
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: AppColors.textOnPastel.withValues(alpha: 0.10),
+                  shape: BoxShape.circle,
+                ),
+                child: _parsing
+                    ? const Padding(
+                        padding: EdgeInsets.all(18),
+                        child: CircularProgressIndicator(
+                          strokeWidth: 3,
+                          color: AppColors.textOnPastel,
+                        ),
+                      )
+                    : const Icon(
                         Icons.upload_file_rounded,
-                        color: AppColors.primaryAccent,
+                        color: AppColors.textOnPastel,
                         size: 30,
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      widget.isOnboardingPrompt
-                          ? 'See Your Spending Insights on Day 1'
-                          : 'Import Past Expenses Automatically',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
+              ),
+              const SizedBox(height: 16),
+              Text(
+                widget.isOnboardingPrompt
+                    ? 'See Spending Insights on Day 1'
+                    : 'Import Past Expenses',
+                textAlign: TextAlign.center,
+                style: AppText.displayFont(
+                  fontSize: 23,
+                  letterSpacing: -0.7,
+                  color: AppColors.textOnPastel,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Upload a bank statement (PDF, CSV, or Excel). Every debit is placed on its exact date and auto-categorized.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: AppColors.textOnPastel.withValues(alpha: 0.78),
+                  fontSize: 13.5,
+                  height: 1.4,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+              const SizedBox(height: 22),
+              Pressable(
+                onTap: _parsing ? null : _pickAndParseFile,
+                child: Container(
+                  height: 54,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: AppColors.textOnPastel,
+                    borderRadius: BorderRadius.circular(18),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.3),
+                        blurRadius: 16,
+                        offset: const Offset(0, 8),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      'Upload a bank statement (PDF, CSV, or Excel). Every debit is placed on its exact date and auto-categorized just like live tracking.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 13.5,
-                        height: 1.45,
+                    ],
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      const Icon(
+                        Icons.folder_open_rounded,
+                        color: AppColors.secondaryAccent,
+                        size: 20,
                       ),
-                    ),
-                    const SizedBox(height: 22),
-                    SizedBox(
-                      width: double.infinity,
-                      height: 52,
-                      child: ElevatedButton.icon(
-                        onPressed: _parsing ? null : _pickAndParseFile,
-                        icon: _parsing
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2.4,
-                                  color: AppColors.background,
-                                ),
-                              )
-                            : const Icon(Icons.folder_open_rounded),
-                        label: Text(
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
                           _parsing
                               ? 'Reading & Categorizing...'
-                              : 'Choose Statement (PDF / CSV / XLSX)',
+                              : 'Choose PDF / CSV / XLSX',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primaryAccent,
-                          foregroundColor: AppColors.background,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                        ),
-                      ),
-                    ),
-                    if (widget.isOnboardingPrompt) ...[
-                      const SizedBox(height: 10),
-                      TextButton(
-                        onPressed: _parsing
-                            ? null
-                            : () => Navigator.pop(context, false),
-                        child: const Text(
-                          "Skip for now — I'll track live spends",
-                          style: TextStyle(
-                            color: AppColors.textMuted,
-                            fontSize: 13.5,
-                            fontWeight: FontWeight.w600,
+                            color: AppColors.secondaryAccent,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
                       ),
                     ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(18),
-                decoration: BoxDecoration(
-                  color: AppColors.inputSurface.withValues(alpha: 0.65),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.06),
                   ),
                 ),
-                child: const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.verified_user_outlined,
-                          size: 18,
-                          color: AppColors.secondaryAccent,
-                        ),
-                        SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'YOUR DATA IS 100% PRIVATE & SAFE',
-                            style: TextStyle(
-                              color: AppColors.secondaryAccent,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: 1.0,
-                            ),
-                          ),
-                        ),
-                      ],
+              ),
+              if (widget.isOnboardingPrompt) ...[
+                const SizedBox(height: 10),
+                TextButton(
+                  onPressed:
+                      _parsing ? null : () => Navigator.pop(context, false),
+                  child: Text(
+                    "Skip for now — I'll track live spends",
+                    style: TextStyle(
+                      color: AppColors.textOnPastel.withValues(alpha: 0.72),
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
                     ),
-                    SizedBox(height: 14),
-                    _SecurityGuaranteeRow(
-                      icon: Icons.delete_sweep_outlined,
-                      title: 'Original file is never stored',
-                      body: 'Your PDF/Excel is read in memory to extract debits and immediately discarded—nothing is saved on our servers.',
-                    ),
-                    SizedBox(height: 12),
-                    _SecurityGuaranteeRow(
-                      icon: Icons.filter_alt_outlined,
-                      title: 'Debits only — balances ignored',
-                      body: 'Account numbers, closing balances, and salary credits are skipped. Only expense dates, payees, and amounts are extracted.',
-                    ),
-                    SizedBox(height: 12),
-                    _SecurityGuaranteeRow(
-                      icon: Icons.fact_check_outlined,
-                      title: 'Review every row before saving',
-                      body: 'Duplicate UPI spends already caught by notifications are auto-unchecked, and you approve every single entry first.',
-                    ),
-                  ],
+                  ),
                 ),
+              ],
+            ],
+          ),
+        ),
+        FloatingCard(
+          tint: AppColors.primaryAccent,
+          scrollController: _scroll,
+          padding: const EdgeInsets.all(20),
+          margin: const EdgeInsets.only(bottom: 14),
+          child: const Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    Icons.verified_user_outlined,
+                    size: 17,
+                    color: AppColors.primaryAccent,
+                  ),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '100% PRIVATE & IN-MEMORY',
+                      style: TextStyle(
+                        color: AppColors.primaryAccent,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 1.2,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              SizedBox(height: 16),
+              _SecurityGuaranteeRow(
+                icon: Icons.delete_sweep_outlined,
+                title: 'Original file is never stored',
+                body:
+                    'Your PDF or Excel sheet is parsed in memory and immediately discarded—nothing stays on our servers.',
+              ),
+              SizedBox(height: 14),
+              _SecurityGuaranteeRow(
+                icon: Icons.filter_alt_outlined,
+                title: 'Debits only — balances ignored',
+                body:
+                    'Account numbers and closing balances are skipped. Only expense dates, payees, and amounts are extracted.',
+              ),
+              SizedBox(height: 14),
+              _SecurityGuaranteeRow(
+                icon: Icons.fact_check_outlined,
+                title: 'Review every row before saving',
+                body:
+                    'Duplicate UPI spends already caught by notifications are auto-unchecked so nothing doubles up.',
               ),
             ],
           ),
         ),
-      ),
+      ],
     );
   }
 
   Widget _buildPreviewList(BuildContext context, StatementPreview preview) {
     final s = AppSettings.instance;
-    final hPad = MediaQuery.sizeOf(context).width < 360 ? 14.0 : 18.0;
     final selectedRows = preview.rows.where((r) => r.selected).toList();
     final selectedTotal = selectedRows.fold<double>(
       0,
       (sum, r) => sum + r.amount,
     );
 
-    return Align(
-      alignment: Alignment.topCenter,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 640),
-        child: Column(
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 10),
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: AppColors.inputSurface,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.06),
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(
-                          child: Text(
-                            preview.fileName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppColors.textPrimary,
-                              fontSize: 15,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _saving
-                              ? null
-                              : () => setState(() => _preview = null),
-                          child: const Text(
-                            'Change file',
-                            style: TextStyle(
-                              color: AppColors.secondaryAccent,
-                              fontSize: 12.5,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      'Found ${preview.totalRowsParsed} debits · '
-                      '${preview.duplicateCount} already tracked (auto-skipped)',
+    return IosPage(
+      title: 'Review Import',
+      controller: _scroll,
+      maxWidth: 640,
+      onBack: widget.isOnboardingPrompt
+          ? () => setState(() => _preview = null)
+          : () => Navigator.of(context).maybePop(),
+      bottom: FrostedBottomBar(
+        maxWidth: 640,
+        child: PrimaryActionButton(
+          label:
+              'Import ${selectedRows.length} Expenses (${s.money(selectedTotal)})',
+          loading: _saving,
+          color: AppColors.secondaryAccent,
+          onTap: selectedRows.isEmpty ? null : _confirmImport,
+        ),
+      ),
+      children: [
+        PastelCard(
+          colors: AppColors.lavenderCardGradient,
+          radius: 24,
+          padding: const EdgeInsets.all(16),
+          margin: const EdgeInsets.only(bottom: 22),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      preview.fileName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        color: AppColors.textMuted,
-                        fontSize: 12.5,
+                        color: AppColors.textOnPastel,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.2,
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'Tap any category badge below to adjust it before importing.',
-                      style: TextStyle(
-                        color: AppColors.primaryAccent,
-                        fontSize: 12,
+                  ),
+                  Pressable(
+                    scale: 0.92,
+                    onTap: _saving ? null : () => setState(() => _preview = null),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.textOnPastel.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Text(
+                        'Change file',
+                        style: TextStyle(
+                          color: AppColors.textOnPastel,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
-                  ],
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Found ${preview.totalRowsParsed} debits · '
+                '${preview.duplicateCount} already tracked (auto-skipped)',
+                style: TextStyle(
+                  color: AppColors.textOnPastel.withValues(alpha: 0.78),
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            ),
-            Expanded(
-              child: ListView.builder(
-                padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 16),
-                itemCount: preview.rows.length,
-                itemBuilder: (context, index) {
-                  final row = preview.rows[index];
-                  final meta = ExpenseCategories.of(row.category);
+            ],
+          ),
+        ),
+        for (final row in preview.rows) _buildRowCard(row, s),
+      ],
+    );
+  }
 
-                  return Container(
-                    margin: const EdgeInsets.only(bottom: 10),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.inputSurface.withValues(
-                        alpha: row.selected ? 0.85 : 0.35,
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: row.isDuplicate
-                            ? AppColors.warning.withValues(alpha: 0.3)
-                            : Colors.white.withValues(alpha: 0.05),
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        Checkbox(
-                          value: row.selected,
-                          activeColor: AppColors.primaryAccent,
-                          checkColor: AppColors.background,
-                          onChanged: (v) =>
-                              setState(() => row.selected = v ?? false),
+  Widget _buildRowCard(StatementRowPreview row, AppSettings s) {
+    final meta = ExpenseCategories.of(row.category);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: AnimatedOpacity(
+        duration: const Duration(milliseconds: 220),
+        opacity: row.selected ? 1.0 : 0.5,
+        child: Pressable(
+          scale: 0.985,
+          onTap: () {
+            HapticFeedback.selectionClick();
+            setState(() => row.selected = !row.selected);
+          },
+          child: FloatingCard(
+            tint: row.isDuplicate ? AppColors.warning : meta.color,
+            radius: 22,
+            float: false,
+            maxTilt: 0.03,
+            scrollController: _scroll,
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+            child: Row(
+              children: [
+                _RoundCheck(selected: row.selected),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        row.merchant,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
                         ),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                row.merchant,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: AppColors.textPrimary,
-                                  fontSize: 14.5,
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            row.occurredDate,
+                            style: const TextStyle(
+                              color: AppColors.textMuted,
+                              fontSize: 11.5,
+                            ),
+                          ),
+                          Pressable(
+                            scale: 0.93,
+                            onTap: () => _editRowCategory(row),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: meta.color.withValues(alpha: 0.16),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(meta.icon, size: 12, color: meta.color),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    row.category,
+                                    style: TextStyle(
+                                      color: meta.color,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Icon(
+                                    Icons.edit_outlined,
+                                    size: 11,
+                                    color: meta.color,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (row.isDuplicate)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color:
+                                    AppColors.warning.withValues(alpha: 0.15),
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: const Text(
+                                'Already logged',
+                                style: TextStyle(
+                                  color: AppColors.warning,
+                                  fontSize: 10.5,
                                   fontWeight: FontWeight.w600,
                                 ),
                               ),
-                              const SizedBox(height: 4),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 4,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text(
-                                    row.occurredDate,
-                                    style: const TextStyle(
-                                      color: AppColors.textMuted,
-                                      fontSize: 11.5,
-                                    ),
-                                  ),
-                                  InkWell(
-                                    borderRadius: BorderRadius.circular(10),
-                                    onTap: () => _editRowCategory(row),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 8,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: meta.color.withValues(
-                                          alpha: 0.16,
-                                        ),
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            meta.icon,
-                                            size: 12,
-                                            color: meta.color,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            row.category,
-                                            style: TextStyle(
-                                              color: meta.color,
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w600,
-                                            ),
-                                          ),
-                                          const SizedBox(width: 2),
-                                          Icon(
-                                            Icons.edit_outlined,
-                                            size: 11,
-                                            color: meta.color,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                  if (row.isDuplicate)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 7,
-                                        vertical: 2,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.warning.withValues(
-                                          alpha: 0.15,
-                                        ),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
-                                      child: const Text(
-                                        'Already logged',
-                                        style: TextStyle(
-                                          color: AppColors.warning,
-                                          fontSize: 10.5,
-                                          fontWeight: FontWeight.w600,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Text(
-                          s.money(row.amount),
-                          style: const TextStyle(
-                            color: AppColors.textPrimary,
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            ),
-            Container(
-              padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 18),
-              decoration: BoxDecoration(
-                color: AppColors.inputSurface,
-                border: Border(
-                  top: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-                ),
-              ),
-              child: SizedBox(
-                width: double.infinity,
-                height: 52,
-                child: ElevatedButton(
-                  onPressed: (_saving || selectedRows.isEmpty)
-                      ? null
-                      : _confirmImport,
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.primaryAccent,
-                    foregroundColor: AppColors.background,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
+                            ),
+                        ],
+                      ),
+                    ],
                   ),
-                  child: _saving
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.5,
-                            color: AppColors.background,
-                          ),
-                        )
-                      : Text(
-                          'Import ${selectedRows.length} Expenses (${s.money(selectedTotal)})',
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
                 ),
-              ),
+                const SizedBox(width: 8),
+                Text(
+                  s.money(row.amount),
+                  style: AppText.displayFont(
+                    fontSize: 15,
+                    letterSpacing: -0.3,
+                    tabular: true,
+                  ),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
   }
 }
 
-/// Owns its own [TextEditingController] lifecycle so it is disposed only after
-/// the modal bottom sheet route finishes its closing transition.
+// ===========================================================================
+//  PRIVATE WIDGETS
+// ===========================================================================
+
+class _StatementScanDialog extends StatelessWidget {
+  const _StatementScanDialog({
+    required this.filename,
+    required this.progress,
+  });
+
+  final String filename;
+  final ValueListenable<StatementScanProgress> progress;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28),
+      child: Container(
+        padding: const EdgeInsets.all(22),
+        decoration: BoxDecoration(
+          color: const Color(0xFF1E222B),
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: AppColors.hairline),
+        ),
+        child: ValueListenableBuilder<StatementScanProgress>(
+          valueListenable: progress,
+          builder: (context, current, _) {
+            final progressValue = current.pct.clamp(0, 100) / 100;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  'Scanning statement',
+                  style: AppText.displayFont(fontSize: 20, letterSpacing: -0.5),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  filename,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textMuted,
+                    fontSize: 12.5,
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  current.label,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: LinearProgressIndicator(
+                    value: current.finished ? 1 : progressValue.toDouble(),
+                    minHeight: 7,
+                    backgroundColor: Colors.white12,
+                    valueColor: const AlwaysStoppedAnimation<Color>(
+                      AppColors.secondaryAccent,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      current.total > 0
+                          ? '${current.done} / ${current.total}'
+                          : 'Please wait...',
+                      style: const TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
+                    Text(
+                      '${current.found} expenses found',
+                      style: const TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _RoundCheck extends StatelessWidget {
+  const _RoundCheck({required this.selected});
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+      width: 26,
+      height: 26,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: selected ? AppColors.secondaryAccent : Colors.transparent,
+        border: Border.all(
+          color: selected
+              ? AppColors.secondaryAccent
+              : Colors.white.withValues(alpha: 0.28),
+          width: 1.6,
+        ),
+        boxShadow: [
+          if (selected)
+            BoxShadow(
+              color: AppColors.secondaryAccent.withValues(alpha: 0.4),
+              blurRadius: 10,
+            ),
+        ],
+      ),
+      child: AnimatedScale(
+        scale: selected ? 1 : 0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutBack,
+        child: const Icon(
+          Icons.check_rounded,
+          size: 16,
+          color: AppColors.textOnPastel,
+        ),
+      ),
+    );
+  }
+}
+
 class _PdfPasswordSheet extends StatefulWidget {
   const _PdfPasswordSheet({required this.wrongPassword});
 
@@ -815,169 +911,109 @@ class _PdfPasswordSheetState extends State<_PdfPasswordSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
-    final hPad = MediaQuery.sizeOf(context).width < 360 ? 18.0 : 24.0;
-
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottomInset),
-      child: Container(
-        constraints: BoxConstraints(
-          maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-        ),
-        decoration: BoxDecoration(
-          color: AppColors.background,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          border: Border(
-            top: BorderSide(
-              color: AppColors.primaryAccent.withValues(alpha: 0.35),
-              width: 1.2,
+    return SheetSurface(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const IconBadge(
+                icon: Icons.lock_outline_rounded,
+                color: AppColors.primaryAccent,
+                size: 48,
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  'Password-Protected PDF',
+                  style: AppText.displayFont(fontSize: 20, letterSpacing: -0.5),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 200),
+            child: Text(
+              widget.wrongPassword
+                  ? 'That password did not unlock the PDF. Please check and try again.'
+                  : 'Enter the password to unlock this statement (for example, Customer ID or Name + DOB).',
+              key: ValueKey(widget.wrongPassword),
+              style: TextStyle(
+                color: widget.wrongPassword
+                    ? AppColors.danger
+                    : AppColors.textMuted,
+                fontSize: 13,
+                height: 1.4,
+              ),
             ),
           ),
-        ),
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Center(
+          const SizedBox(height: 16),
+          TextField(
+            controller: _controller,
+            obscureText: _obscure,
+            autofocus: true,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _submit(),
+            cursorColor: AppColors.secondaryAccent,
+            style: const TextStyle(color: AppColors.textPrimary, fontSize: 16),
+            decoration: iosInputDecoration(
+              hint: 'Enter PDF password',
+              error: widget.wrongPassword,
+              suffixIcon: IconButton(
+                icon: Icon(
+                  _obscure
+                      ? Icons.visibility_outlined
+                      : Icons.visibility_off_outlined,
+                  color: AppColors.textMuted,
+                  size: 20,
+                ),
+                onPressed: () => setState(() => _obscure = !_obscure),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Used once in memory to unlock your file and never saved.',
+            style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+          ),
+          const SizedBox(height: 20),
+          Row(
+            children: [
+              Expanded(
+                child: Pressable(
+                  onTap: _cancel,
                   child: Container(
-                    width: 40,
-                    height: 4,
+                    height: 54,
+                    alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: AppColors.sheetHandle,
-                      borderRadius: BorderRadius.circular(2),
+                      color: Colors.white.withValues(alpha: 0.05),
+                      borderRadius: BorderRadius.circular(18),
+                      border: Border.all(color: AppColors.hairline),
                     ),
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: AppColors.primaryAccent.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(
-                        Icons.lock_outline_rounded,
-                        color: AppColors.primaryAccent,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    const Expanded(
-                      child: Text(
-                        'Password-Protected PDF',
-                        style: TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  widget.wrongPassword
-                      ? 'That password did not unlock the PDF. Please check and try again.'
-                      : 'Enter the password to unlock this statement (for example, your Customer ID or Name + DOB).',
-                  style: TextStyle(
-                    color: widget.wrongPassword
-                        ? AppColors.danger
-                        : AppColors.textMuted,
-                    fontSize: 13,
-                    height: 1.4,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _controller,
-                  obscureText: _obscure,
-                  autofocus: true,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _submit(),
-                  style: const TextStyle(color: AppColors.textPrimary),
-                  decoration: InputDecoration(
-                    hintText: 'Enter PDF password',
-                    hintStyle: const TextStyle(color: AppColors.textMuted),
-                    filled: true,
-                    fillColor: AppColors.inputSurface,
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
-                    ),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: BorderSide.none,
-                    ),
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        _obscure
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
+                    child: const Text(
+                      'Cancel',
+                      style: TextStyle(
                         color: AppColors.textMuted,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
                       ),
-                      onPressed: () => setState(() => _obscure = !_obscure),
                     ),
                   ),
                 ),
-                const SizedBox(height: 8),
-                const Text(
-                  'Used once in memory to unlock your file and never saved.',
-                  style: TextStyle(color: AppColors.textMuted, fontSize: 11.5),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                flex: 2,
+                child: PrimaryActionButton(
+                  label: 'Unlock & Scan',
+                  color: AppColors.secondaryAccent,
+                  onTap: _submit,
                 ),
-                const SizedBox(height: 18),
-                Row(
-                  children: [
-                    Expanded(
-                      child: SizedBox(
-                        height: 48,
-                        child: OutlinedButton(
-                          onPressed: _cancel,
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.textMuted,
-                            side: BorderSide(
-                              color: Colors.white.withValues(alpha: 0.14),
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          child: const Text('Cancel'),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      flex: 2,
-                      child: SizedBox(
-                        height: 48,
-                        child: ElevatedButton(
-                          onPressed: _submit,
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primaryAccent,
-                            foregroundColor: AppColors.background,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          child: const Text(
-                            'Unlock & Scan',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ),
+        ],
       ),
     );
   }
@@ -999,7 +1035,7 @@ class _SecurityGuaranteeRow extends StatelessWidget {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 18, color: AppColors.primaryAccent),
+        IconBadge(icon: icon, color: AppColors.primaryAccent, size: 34),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -1009,8 +1045,9 @@ class _SecurityGuaranteeRow extends StatelessWidget {
                 title,
                 style: const TextStyle(
                   color: AppColors.textPrimary,
-                  fontSize: 13.5,
+                  fontSize: 14,
                   fontWeight: FontWeight.w600,
+                  letterSpacing: -0.2,
                 ),
               ),
               const SizedBox(height: 2),
@@ -1019,7 +1056,7 @@ class _SecurityGuaranteeRow extends StatelessWidget {
                 style: const TextStyle(
                   color: AppColors.textMuted,
                   fontSize: 12,
-                  height: 1.38,
+                  height: 1.4,
                 ),
               ),
             ],

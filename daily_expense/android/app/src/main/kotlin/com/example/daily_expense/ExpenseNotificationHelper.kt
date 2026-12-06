@@ -702,7 +702,7 @@ object ExpenseNotificationHelper {
                     "Your spending insights and Year-in-Review stats are building up."
             else ->
                 "Milestone unlocked: $count expenses tracked 🌟" to
-                    "Thanks for letting Daily Expense keep score for you!"
+                    "Thanks for letting Spendly keep score for you!"
         }
     }
 

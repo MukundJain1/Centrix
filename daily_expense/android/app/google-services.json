@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1055804189837",
+    "project_id": "spendly-c0a96",
+    "storage_bucket": "spendly-c0a96.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1055804189837:android:1b600d137aef04da21c6c4",
+        "android_client_info": {
+          "package_name": "com.mukund.spendly"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBBL7iyGd2Dk7QpUXE8QQH-W_QwnVgHe2Y"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

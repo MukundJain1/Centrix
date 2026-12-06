@@ -1,11 +1,13 @@
+import 'dart:ui';
+
+import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/theme/colors.dart';
 import '../../../core/utils/currency_format.dart';
 
-/// Sticky bottom bar: live Daily budget + Monthly surplus and the
-/// "Save & continue" button. Numbers animate as the user types.
-class BudgetSummaryBar extends StatelessWidget {
+class BudgetSummaryBar extends StatefulWidget {
   const BudgetSummaryBar({
     super.key,
     required this.dailyBudget,
@@ -22,161 +24,274 @@ class BudgetSummaryBar extends StatelessWidget {
   final double surplus;
   final String currency;
   final VoidCallback onSave;
-
-  /// Red hint shown under the numbers (e.g. expenses higher than income).
   final String? message;
-
-  /// Hide the button while the keyboard is open to leave room for the form.
   final bool showButton;
   final bool loading;
-
-  /// "Save & continue" while setting up, "Save changes" when editing.
   final String buttonLabel;
 
-  static const _positive = Color(0xFF5BAA77);
+  @override
+  State<BudgetSummaryBar> createState() => _BudgetSummaryBarState();
+}
+
+class _BudgetSummaryBarState extends State<BudgetSummaryBar> {
+  bool _ctaDown = false;
 
   @override
   Widget build(BuildContext context) {
-    final surplusColor = surplus < 0 ? Colors.redAccent : _positive;
+    final isNegative = widget.surplus < 0;
+    final surplusColor =
+        isNegative ? AppColors.danger : AppColors.primaryAccent;
 
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: AppColors.inputSurface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(
-          top: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.4),
-            blurRadius: 20,
-            offset: const Offset(0, -4),
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+        child: Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            color: const Color(0xED15171F),
+            borderRadius:
+                const BorderRadius.vertical(top: Radius.circular(28)),
+            border: const Border(
+              top: BorderSide(color: AppColors.glassBorder, width: 1),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.48),
+                blurRadius: 26,
+                offset: const Offset(0, -8),
+              ),
+            ],
           ),
-        ],
-      ),
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-          child: Center(
-            heightFactor: 1,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 560),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 20, 16),
+              child: Center(
+                heightFactor: 1,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 600),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'Daily budget',
-                              style: TextStyle(
-                                color: AppColors.textMuted,
-                                fontSize: 13,
-                              ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: isNegative
+                                            ? AppColors.danger
+                                            : AppColors.secondaryAccent,
+                                        shape: BoxShape.circle,
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: (isNegative
+                                                    ? AppColors.danger
+                                                    : AppColors.secondaryAccent)
+                                                .withValues(alpha: 0.55),
+                                            blurRadius: 6,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    const Text(
+                                      'DAILY BUDGET',
+                                      style: TextStyle(
+                                        color: AppColors.textMuted,
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 1.0,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 3),
+                                _AnimatedMoney(
+                                  value: widget.dailyBudget,
+                                  currency: widget.currency,
+                                  style: AppText.displayFont(
+                                    fontSize: 30,
+                                    color: isNegative
+                                        ? AppColors.danger
+                                        : AppColors.textPrimary,
+                                    letterSpacing: -0.8,
+                                    tabular: true,
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 4),
-                            _AnimatedMoney(
-                              value: dailyBudget,
-                              currency: currency,
-                              style: const TextStyle(
-                                fontSize: 30,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary,
-                              ),
+                          ),
+                          const SizedBox(width: 12),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 13,
+                              vertical: 8,
                             ),
-                          ],
-                        ),
+                            decoration: BoxDecoration(
+                              gradient: const LinearGradient(
+                                begin: Alignment.topLeft,
+                                end: Alignment.bottomRight,
+                                colors: [
+                                  Color(0xFF21242E),
+                                  Color(0xFF171920),
+                                ],
+                              ),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: AppColors.hairline),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              children: [
+                                const Text(
+                                  'Monthly surplus',
+                                  style: TextStyle(
+                                    color: AppColors.textMuted,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                _AnimatedMoney(
+                                  value: widget.surplus,
+                                  currency: widget.currency,
+                                  style: AppText.displayFont(
+                                    fontSize: 16,
+                                    color: surplusColor,
+                                    letterSpacing: -0.3,
+                                    tabular: true,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            const Text(
-                              'Monthly surplus',
-                              style: TextStyle(
-                                color: AppColors.textMuted,
-                                fontSize: 13,
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 200),
+                        alignment: Alignment.topCenter,
+                        child: widget.message == null
+                            ? const SizedBox(width: double.infinity)
+                            : Padding(
+                                padding: const EdgeInsets.only(top: 10),
+                                child: Row(
+                                  children: [
+                                    const Icon(
+                                      Icons.error_outline_rounded,
+                                      size: 15,
+                                      color: AppColors.danger,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Expanded(
+                                      child: Text(
+                                        widget.message!,
+                                        style: const TextStyle(
+                                          color: AppColors.danger,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 4),
-                            _AnimatedMoney(
-                              value: surplus,
-                              currency: currency,
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w600,
-                                color: surplusColor,
-                              ),
-                            ),
-                          ],
-                        ),
+                      ),
+                      AnimatedSize(
+                        duration: const Duration(milliseconds: 200),
+                        alignment: Alignment.topCenter,
+                        child: widget.showButton
+                            ? Padding(
+                                padding: const EdgeInsets.only(top: 14),
+                                child: GestureDetector(
+                                  onTapDown: (_) {
+                                    if (!widget.loading) {
+                                      setState(() => _ctaDown = true);
+                                    }
+                                  },
+                                  onTapUp: (_) =>
+                                      setState(() => _ctaDown = false),
+                                  onTapCancel: () =>
+                                      setState(() => _ctaDown = false),
+                                  onTap: widget.loading
+                                      ? null
+                                      : () {
+                                          HapticFeedback.mediumImpact();
+                                          widget.onSave();
+                                        },
+                                  child: AnimatedScale(
+                                    scale: _ctaDown ? 0.97 : 1.0,
+                                    duration: const Duration(milliseconds: 120),
+                                    curve: Curves.easeOutCubic,
+                                    child: Container(
+                                      height: 52,
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(16),
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: [
+                                            AppColors.secondaryAccent,
+                                            Color.lerp(
+                                              AppColors.secondaryAccent,
+                                              Colors.black,
+                                              0.12,
+                                            )!,
+                                          ],
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: AppColors.secondaryAccent
+                                                .withValues(alpha: 0.28),
+                                            blurRadius: 20,
+                                            offset: const Offset(0, 8),
+                                          ),
+                                        ],
+                                      ),
+                                      child: widget.loading
+                                          ? const CupertinoActivityIndicator(
+                                              radius: 10,
+                                              color: AppColors.textOnPastel,
+                                            )
+                                          : Row(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.center,
+                                              children: [
+                                                Text(
+                                                  widget.buttonLabel,
+                                                  style: const TextStyle(
+                                                    color: AppColors.textOnPastel,
+                                                    fontSize: 15.5,
+                                                    fontWeight: FontWeight.w800,
+                                                    letterSpacing: -0.2,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 6),
+                                                const Icon(
+                                                  Icons.arrow_forward_rounded,
+                                                  size: 18,
+                                                  color: AppColors.textOnPastel,
+                                                ),
+                                              ],
+                                            ),
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : const SizedBox(width: double.infinity),
                       ),
                     ],
                   ),
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 200),
-                    alignment: Alignment.topCenter,
-                    child: message == null
-                        ? const SizedBox(width: double.infinity)
-                        : Padding(
-                            padding: const EdgeInsets.only(top: 10),
-                            child: Text(
-                              message!,
-                              style: const TextStyle(
-                                color: Colors.redAccent,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                  ),
-                  AnimatedSize(
-                    duration: const Duration(milliseconds: 200),
-                    alignment: Alignment.topCenter,
-                    child: showButton
-                        ? Padding(
-                            padding: const EdgeInsets.only(top: 16),
-                            child: SizedBox(
-                              height: 52,
-                              child: ElevatedButton(
-                                onPressed: loading ? null : onSave,
-                                style: ElevatedButton.styleFrom(
-                                  elevation: 0,
-                                  backgroundColor: Colors.white,
-                                  foregroundColor: Colors.black,
-                                  disabledBackgroundColor:
-                                      Colors.white.withValues(alpha: 0.5),
-                                  shape: const StadiumBorder(),
-                                ),
-                                child: loading
-                                    ? const SizedBox(
-                                        width: 22,
-                                        height: 22,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2.2,
-                                          color: Colors.black,
-                                        ),
-                                      )
-                                    : Text(
-                                        buttonLabel,
-                                        style: const TextStyle(
-                                          fontSize: 16,
-                                          fontWeight: FontWeight.w700,
-                                        ),
-                                      ),
-                              ),
-                            ),
-                          )
-                        : const SizedBox(width: double.infinity),
-                  ),
-                ],
+                ),
               ),
             ),
           ),
@@ -186,8 +301,6 @@ class BudgetSummaryBar extends StatelessWidget {
   }
 }
 
-/// Counts smoothly from the old value to the new one, and shrinks to fit
-/// when the number is very large.
 class _AnimatedMoney extends StatelessWidget {
   const _AnimatedMoney({
     required this.value,
@@ -203,7 +316,8 @@ class _AnimatedMoney extends StatelessWidget {
   Widget build(BuildContext context) {
     return TweenAnimationBuilder<double>(
       tween: Tween<double>(end: value),
-      duration: const Duration(milliseconds: 250),
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
       builder: (context, v, _) {
         return FittedBox(
           fit: BoxFit.scaleDown,

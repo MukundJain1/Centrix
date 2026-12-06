@@ -46,6 +46,32 @@ class AuthRepository {
     return body['registration_token'] as String;
   }
 
+  /// Checks if the number is free before sending a Firebase SMS.
+  /// Throws ApiException(code: PHONE_EXISTS) if already registered.
+  Future<void> checkPhoneAvailable(Country country, String phone) async {
+    await _api.send(
+      'POST',
+      '/v1/auth/phone-available',
+      data: _phoneBody(country, phone),
+      auth: false,
+    );
+  }
+
+  /// Exchanges a verified Firebase Phone Auth ID token for the backend's
+  /// short-lived registration token needed by [register].
+  Future<String> verifyFirebaseOtp(String idToken, Country country) async {
+    final body = await _api.send(
+      'POST',
+      '/v1/auth/otp/firebase-verify',
+      data: {
+        'id_token': idToken,
+        'country_iso': country.iso,
+      },
+      auth: false,
+    ) as Map<String, dynamic>;
+    return body['registration_token'] as String;
+  }
+
   /// Register step 3: choose a PIN. Creates the account and signs in.
   Future<MeModel> register(String registrationToken, String pin) async {
     final body = await _api.send(

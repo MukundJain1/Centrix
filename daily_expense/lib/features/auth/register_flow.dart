@@ -1,10 +1,16 @@
+import 'dart:async';
+
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/cupertino.dart' show CupertinoSwitch;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/network/api_exception.dart';
 import '../../core/theme/colors.dart';
 import 'auth_config.dart';
 import 'auth_storage.dart';
 import 'auth_validators.dart';
+import 'biometric_auth_helper.dart';
 import 'country.dart';
 import 'data/auth_models.dart';
 import 'data/auth_repository.dart';
@@ -18,15 +24,10 @@ import 'widgets/auth_pinput.dart';
 import 'widgets/auth_scale.dart';
 import 'widgets/otp_verification.dart';
 
-/// Register steps: phone -> OTP -> set PIN.
 enum RegisterStep { phone, otp, setPin }
 
-/// Lets the parent screen ask the flow to go back one step
-/// (used by the back arrow and the phone's back button).
 class RegisterFlowController {
   bool Function()? _handler;
-
-  /// Goes back one step. Returns false when already on the first step.
   bool goBack() => _handler?.call() ?? false;
 }
 
@@ -40,14 +41,8 @@ class RegisterFlow extends StatefulWidget {
   });
 
   final RegisterFlowController controller;
-
-  /// Lets the parent update its header / toggle for the current step.
   final ValueChanged<RegisterStep> onStepChanged;
-
-  /// Called with the new user's profile once the account exists.
   final ValueChanged<MeModel> onRegistered;
-
-  /// Automatically switches the parent AuthScreen toggle to Sign In.
   final VoidCallback? onSwitchToLogin;
 
   @override
@@ -65,20 +60,27 @@ class _RegisterFlowState extends State<RegisterFlow> {
   RegisterStep _step = RegisterStep.phone;
   bool _showPin = false;
   bool _loading = false;
+  bool _exchangingToken = false;
   String? _error;
 
-  /// Proof from the server that this number's OTP was verified.
+  bool _bioSupported = false;
+  bool _enableFingerprint = true;
+
   String? _registrationToken;
+  String? _verificationId;
+  int? _resendToken;
 
   @override
   void initState() {
     super.initState();
     widget.controller._handler = _goBack;
+    BiometricAuthHelper.instance.isDeviceSupported().then((ok) {
+      if (mounted) setState(() => _bioSupported = ok);
+    });
   }
 
   @override
   void dispose() {
-    // Only detach if a newer RegisterFlow has not taken over already.
     if (widget.controller._handler == _goBack) {
       widget.controller._handler = null;
     }
@@ -114,7 +116,6 @@ class _RegisterFlowState extends State<RegisterFlow> {
     widget.onSwitchToLogin?.call();
   }
 
-  /// Network / server problems -> 3D red snackbar. Field errors -> inline text.
   void _showApiError(ApiException e) {
     final serverTrouble =
         e.isNetwork || e.code == 'UNKNOWN' || (e.statusCode ?? 0) >= 500;
@@ -135,13 +136,9 @@ class _RegisterFlowState extends State<RegisterFlow> {
     }
   }
 
-  /// Back from OTP returns to the phone step. Back from Set PIN also returns
-  /// to the phone step (the number is already verified, so going back to the
-  /// OTP screen would make no sense); the user verifies again if they change
-  /// the number.
   bool _goBack() {
     if (_step == RegisterStep.phone) return false;
-    if (_loading) return true; // ignore while a request is running
+    if (_loading || _exchangingToken) return true;
 
     if (_step == RegisterStep.setPin) {
       _registrationToken = null;
@@ -153,7 +150,65 @@ class _RegisterFlowState extends State<RegisterFlow> {
     return true;
   }
 
-  // ------------------------------------------------------------ step 1
+  Future<String?> _requestFirebaseOtp({required bool isResend}) async {
+    final phone = _phoneCtrl.text.trim();
+    final phoneE164 = '${_country.dialCode}$phone';
+    final completer = Completer<String?>();
+
+    try {
+      await FirebaseAuth.instance.verifyPhoneNumber(
+        phoneNumber: phoneE164,
+        forceResendingToken: isResend ? _resendToken : null,
+        verificationCompleted: (PhoneAuthCredential credential) async {
+          if (!completer.isCompleted) completer.complete(null);
+          await _exchangeFirebaseCredential(credential);
+        },
+        verificationFailed: (FirebaseAuthException e) {
+          final msg = e.message ?? 'Could not send OTP. Please try again.';
+          if (mounted) {
+            setState(() => _loading = false);
+            showAuth3dSnackBar(
+              context,
+              message: msg,
+              isError: true,
+              icon: Icons.sms_failed_rounded,
+            );
+          }
+          if (!completer.isCompleted) completer.complete(msg);
+        },
+        codeSent: (String verificationId, int? resendToken) {
+          _verificationId = verificationId;
+          _resendToken = resendToken;
+          if (mounted) {
+            showAuth3dSnackBar(
+              context,
+              message: isResend
+                  ? 'New OTP sent to ${_country.dialCode} $phone'
+                  : 'OTP sent to ${_country.dialCode} $phone',
+              isError: false,
+              icon: Icons.mark_email_read_rounded,
+            );
+            if (!isResend) {
+              _goTo(RegisterStep.otp);
+            }
+          }
+          if (!completer.isCompleted) completer.complete(null);
+        },
+        codeAutoRetrievalTimeout: (String verificationId) {
+          _verificationId = verificationId;
+        },
+      );
+    } catch (_) {
+      const msg = 'Could not start phone verification. Please try again.';
+      if (mounted) {
+        setState(() => _loading = false);
+        showAuth3dSnackBar(context, message: msg, isError: true);
+      }
+      if (!completer.isCompleted) completer.complete(msg);
+    }
+
+    return completer.future;
+  }
 
   Future<void> _sendOtp() async {
     if (_loading) return;
@@ -170,59 +225,61 @@ class _RegisterFlowState extends State<RegisterFlow> {
       _loading = true;
     });
 
+    final phone = _phoneCtrl.text.trim();
+
     try {
-      final phone = _phoneCtrl.text.trim();
-      await _auth.sendOtp(_country, phone);
-      if (!mounted) return;
-      showAuth3dSnackBar(
-        context,
-        message: 'OTP sent to ${_country.dialCode} $phone',
-        isError: false,
-        icon: Icons.mark_email_read_rounded,
-      );
-      _goTo(RegisterStep.otp);
+      await _auth.checkPhoneAvailable(_country, phone);
     } on ApiException catch (e) {
       if (!mounted) return;
+      setState(() => _loading = false);
       if (e.code == 'PHONE_EXISTS') {
-        await _handlePhoneExists(e.message);
+        await AuthStorage.saveCountry(_country);
+        await AuthStorage.saveLastPhone(phone);
+        if (!mounted) return;
+        setState(() => _error = e.message);
+        showAuth3dSnackBar(
+          context,
+          message: e.message,
+          isError: true,
+          icon: Icons.person_search_rounded,
+        );
         return;
       }
       _showApiError(e);
+      return;
     } catch (_) {
       if (!mounted) return;
+      setState(() => _loading = false);
       showAuth3dSnackBar(
         context,
-        message: 'Something went wrong. Please try again.',
+        message: 'Could not check number availability. Please try again.',
         isError: true,
       );
-    } finally {
-      if (mounted) setState(() => _loading = false);
+      return;
     }
+
+    if (!mounted) return;
+    await _requestFirebaseOtp(isResend: false);
   }
 
-  // ------------------------------------------------------------ step 2
-
-  /// Returns an error message to show under the code boxes, or null on success.
   Future<String?> _verifyOtp(String otp) async {
-    try {
-      final token = await _auth.verifyOtp(_country, _phoneCtrl.text.trim(), otp);
-      // The user may have pressed back while the code was being checked.
-      if (!mounted || _step != RegisterStep.otp) return null;
+    final vId = _verificationId;
+    if (vId == null) {
+      const msg = 'Session expired. Please request a new code.';
+      showAuth3dSnackBar(context, message: msg, isError: true);
+      return msg;
+    }
 
-      showAuth3dSnackBar(
-        context,
-        message: 'Mobile number verified successfully!',
-        isError: false,
-        icon: Icons.verified_rounded,
+    try {
+      final credential = PhoneAuthProvider.credential(
+        verificationId: vId,
+        smsCode: otp,
       );
-      _registrationToken = token;
-      _goTo(RegisterStep.setPin);
-      return null;
-    } on ApiException catch (e) {
-      final left = e.attemptsLeft;
-      final msg = (e.code == 'WRONG_OTP' && left != null)
-          ? '${e.message} $left ${left == 1 ? 'attempt' : 'attempts'} left.'
-          : e.message;
+      return await _exchangeFirebaseCredential(credential);
+    } on FirebaseAuthException catch (e) {
+      final msg = e.code == 'invalid-verification-code'
+          ? 'That code is not right.'
+          : (e.message ?? 'Could not verify the code. Please try again.');
       if (mounted) {
         showAuth3dSnackBar(
           context,
@@ -241,36 +298,67 @@ class _RegisterFlowState extends State<RegisterFlow> {
     }
   }
 
-  Future<String?> _resendOtp() async {
+  Future<String?> _exchangeFirebaseCredential(
+    PhoneAuthCredential credential,
+  ) async {
+    if (_exchangingToken) return null;
+    _exchangingToken = true;
+
     try {
-      final phone = _phoneCtrl.text.trim();
-      await _auth.sendOtp(_country, phone);
-      if (mounted) {
-        showAuth3dSnackBar(
-          context,
-          message: 'New OTP sent to ${_country.dialCode} $phone',
-          isError: false,
-          icon: Icons.mark_email_read_rounded,
-        );
+      final userCred =
+          await FirebaseAuth.instance.signInWithCredential(credential);
+      final idToken = await userCred.user?.getIdToken();
+      await FirebaseAuth.instance.signOut();
+
+      if (idToken == null) {
+        const msg = 'Could not verify phone token. Please try again.';
+        if (mounted) {
+          showAuth3dSnackBar(context, message: msg, isError: true);
+        }
+        return msg;
       }
+
+      final token = await _auth.verifyFirebaseOtp(idToken, _country);
+      if (!mounted || _step == RegisterStep.setPin) return null;
+
+      showAuth3dSnackBar(
+        context,
+        message: 'Mobile number verified successfully!',
+        isError: false,
+        icon: Icons.verified_rounded,
+      );
+      _registrationToken = token;
+      _goTo(RegisterStep.setPin);
       return null;
     } on ApiException catch (e) {
-      if (mounted) {
-        showAuth3dSnackBar(context, message: e.message, isError: true);
+      if (!mounted) return e.message;
+      if (e.code == 'PHONE_EXISTS') {
+        await _handlePhoneExists(e.message);
+        return null;
       }
+      showAuth3dSnackBar(
+        context,
+        message: e.message,
+        isError: true,
+        icon: Icons.gpp_bad_rounded,
+      );
       return e.message;
     } catch (_) {
-      const msg = 'Could not resend the code. Please try again.';
+      const msg = 'Could not verify the code. Please try again.';
       if (mounted) {
         showAuth3dSnackBar(context, message: msg, isError: true);
       }
       return msg;
+    } finally {
+      _exchangingToken = false;
     }
   }
 
-  void _changeNumber() => _goTo(RegisterStep.phone);
+  Future<String?> _resendOtp() {
+    return _requestFirebaseOtp(isResend: true);
+  }
 
-  // ------------------------------------------------------------ step 3
+  void _changeNumber() => _goTo(RegisterStep.phone);
 
   Future<void> _createAccount() async {
     if (_loading) return;
@@ -300,10 +388,22 @@ class _RegisterFlowState extends State<RegisterFlow> {
     });
 
     try {
-      final me = await _auth.register(token, _pinCtrl.text);
-      // Remember the country and number so Sign In opens with them filled in.
+      final pin = _pinCtrl.text;
+      final me = await _auth.register(token, pin);
       await AuthStorage.saveCountry(_country);
       await AuthStorage.saveLastPhone(_phoneCtrl.text.trim());
+
+      if (_bioSupported && _enableFingerprint) {
+        final verified = await BiometricAuthHelper.instance.authenticate(
+          reason: 'Verify your fingerprint for future quick unlock',
+        );
+        if (verified) {
+          await BiometricAuthHelper.instance.setEnabled(true);
+          await AuthStorage.saveBiometricPin(pin);
+          await BiometricAuthHelper.instance.markPromptedOnce();
+        }
+      }
+
       if (!mounted) return;
       widget.onRegistered(me);
     } on ApiException catch (e) {
@@ -318,7 +418,7 @@ class _RegisterFlowState extends State<RegisterFlow> {
       } else if (e.code == 'PHONE_EXISTS') {
         await _handlePhoneExists(e.message);
       } else {
-        _showApiError(e); // includes WEAK_PIN
+        _showApiError(e);
       }
     } catch (_) {
       if (!mounted) return;
@@ -332,12 +432,10 @@ class _RegisterFlowState extends State<RegisterFlow> {
     }
   }
 
-  // ------------------------------------------------------------- build
-
   @override
   Widget build(BuildContext context) {
     return AnimatedSwitcher(
-      duration: const Duration(milliseconds: 250),
+      duration: const Duration(milliseconds: 240),
       child: KeyedSubtree(
         key: ValueKey(_step),
         child: switch (_step) {
@@ -356,7 +454,7 @@ class _RegisterFlowState extends State<RegisterFlow> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const AuthLabel('Mobile number'),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         AuthPhoneField(
           controller: _phoneCtrl,
           country: _country,
@@ -374,7 +472,7 @@ class _RegisterFlowState extends State<RegisterFlow> {
           style: TextStyle(color: AppColors.textMuted, fontSize: 12),
         ),
         AuthErrorText(message: _error),
-        SizedBox(height: sc.gap(28)),
+        SizedBox(height: sc.gap(24)),
         AuthButton(label: 'Send OTP', loading: _loading, onPressed: _sendOtp),
       ],
     );
@@ -397,13 +495,13 @@ class _RegisterFlowState extends State<RegisterFlow> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _verifiedChip(sc),
-        SizedBox(height: sc.gap(24)),
+        SizedBox(height: sc.gap(20)),
         AuthPinLabel(
           label: 'Create a ${AuthConfig.pinLength}-digit PIN',
           visible: _showPin,
           onToggle: () => setState(() => _showPin = !_showPin),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         AuthPinput(
           controller: _pinCtrl,
           length: AuthConfig.pinLength,
@@ -411,9 +509,9 @@ class _RegisterFlowState extends State<RegisterFlow> {
           obscure: !_showPin,
           onChanged: (_) => _clearError(),
         ),
-        SizedBox(height: sc.gap(22)),
+        SizedBox(height: sc.gap(18)),
         const AuthLabel('Confirm PIN'),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
         AuthPinput(
           controller: _confirmCtrl,
           length: AuthConfig.pinLength,
@@ -421,8 +519,49 @@ class _RegisterFlowState extends State<RegisterFlow> {
           obscure: !_showPin,
           onChanged: (_) => _clearError(),
         ),
+        if (_bioSupported) ...[
+          SizedBox(height: sc.gap(16)),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: AppColors.background.withValues(alpha: 0.65),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: AppColors.hairline),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.fingerprint_rounded,
+                  color: AppColors.primaryAccent,
+                  size: 20,
+                ),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Text(
+                    'Enable fingerprint login',
+                    style: TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                CupertinoSwitch(
+                  value: _enableFingerprint,
+                  activeTrackColor: AppColors.primaryAccent,
+                  onChanged: _loading
+                      ? null
+                      : (v) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _enableFingerprint = v);
+                        },
+                ),
+              ],
+            ),
+          ),
+        ],
         AuthErrorText(message: _error),
-        SizedBox(height: sc.gap(28)),
+        SizedBox(height: sc.gap(24)),
         AuthButton(
           label: 'Create Account',
           loading: _loading,
@@ -437,16 +576,21 @@ class _RegisterFlowState extends State<RegisterFlow> {
     return Container(
       padding: EdgeInsets.symmetric(
         horizontal: 14,
-        vertical: sc.size(12, min: 8),
+        vertical: sc.size(11, min: 8),
       ),
       decoration: BoxDecoration(
-        color: AppColors.inputSurface,
+        color: AppColors.primaryAccent.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.greenAccent.withValues(alpha: 0.4)),
+        border:
+            Border.all(color: AppColors.primaryAccent.withValues(alpha: 0.45)),
       ),
       child: Row(
         children: [
-          const Icon(Icons.check_circle, size: 18, color: Colors.greenAccent),
+          const Icon(
+            Icons.verified_rounded,
+            size: 18,
+            color: AppColors.primaryAccent,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
@@ -454,7 +598,8 @@ class _RegisterFlowState extends State<RegisterFlow> {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
                 color: AppColors.textPrimary,
-                fontSize: 14,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),

@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 
 import '../../../core/theme/colors.dart';
 
-/// Small circular back button used in the register steps.
 class AuthBackButton extends StatelessWidget {
   const AuthBackButton({super.key, required this.onPressed});
 
@@ -15,8 +14,8 @@ class AuthBackButton extends StatelessWidget {
       label: 'Back',
       child: Material(
         color: AppColors.inputSurface,
-        shape: CircleBorder(
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.06)),
+        shape: const CircleBorder(
+          side: BorderSide(color: AppColors.hairline),
         ),
         child: InkWell(
           customBorder: const CircleBorder(),
@@ -25,7 +24,7 @@ class AuthBackButton extends StatelessWidget {
             width: 40,
             height: 40,
             child: Icon(
-              Icons.arrow_back_ios_new,
+              Icons.arrow_back_ios_new_rounded,
               size: 16,
               color: AppColors.textPrimary,
             ),

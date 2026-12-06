@@ -6,7 +6,6 @@ import '../country.dart';
 import 'auth_scale.dart';
 import 'country_picker_sheet.dart';
 
-/// Mobile number field with a tappable country-code selector on the left.
 class AuthPhoneField extends StatelessWidget {
   const AuthPhoneField({
     super.key,
@@ -31,7 +30,6 @@ class AuthPhoneField extends StatelessWidget {
     final picked = await showCountryPicker(context, selected: country);
     if (picked == null) return;
 
-    // Trim the number if the new country allows fewer digits.
     final max = picked.maxPhoneDigits;
     if (controller.text.length > max) {
       final text = controller.text.substring(0, max);
@@ -49,7 +47,7 @@ class AuthPhoneField extends StatelessWidget {
 
     OutlineInputBorder border(Color color, [double width = 1]) =>
         OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(16),
           borderSide: BorderSide(color: color, width: width),
         );
 
@@ -64,23 +62,24 @@ class AuthPhoneField extends StatelessWidget {
       ],
       style: TextStyle(
         fontSize: sc.size(18, min: 16),
-        letterSpacing: 1.5,
+        letterSpacing: 1.4,
+        fontWeight: FontWeight.w600,
         color: AppColors.textPrimary,
       ),
-      cursorColor: AppColors.primaryAccent,
+      cursorColor: AppColors.secondaryAccent,
       onChanged: onChanged,
       onSubmitted: onSubmitted,
       decoration: InputDecoration(
         hintText: country.iso == 'IN' ? '98765 43210' : 'Mobile number',
         hintStyle: TextStyle(
-          color: AppColors.textMuted.withValues(alpha: 0.5),
-          letterSpacing: 1.5,
+          color: AppColors.textMuted.withValues(alpha: 0.45),
+          letterSpacing: 1.4,
         ),
         filled: true,
-        fillColor: AppColors.inputSurface,
+        fillColor: AppColors.background.withValues(alpha: 0.72),
         contentPadding: EdgeInsets.symmetric(
           horizontal: 14,
-          vertical: sc.size(18, min: 13),
+          vertical: sc.size(17, min: 13),
         ),
         prefixIconConstraints: const BoxConstraints(minWidth: 0, minHeight: 0),
         prefixIcon: Padding(
@@ -103,12 +102,12 @@ class AuthPhoneField extends StatelessWidget {
                         country.dialCode,
                         style: const TextStyle(
                           fontSize: 15,
-                          fontWeight: FontWeight.w600,
+                          fontWeight: FontWeight.w700,
                           color: AppColors.textPrimary,
                         ),
                       ),
                       const Icon(
-                        Icons.keyboard_arrow_down,
+                        Icons.keyboard_arrow_down_rounded,
                         size: 18,
                         color: AppColors.textMuted,
                       ),
@@ -119,15 +118,15 @@ class AuthPhoneField extends StatelessWidget {
               Container(
                 width: 1,
                 height: 24,
-                color: Colors.white.withValues(alpha: 0.12),
+                color: AppColors.hairline,
               ),
               const SizedBox(width: 10),
             ],
           ),
         ),
-        enabledBorder: border(Colors.white.withValues(alpha: 0.05)),
-        disabledBorder: border(Colors.white.withValues(alpha: 0.05)),
-        focusedBorder: border(AppColors.primaryAccent, 1.5),
+        enabledBorder: border(AppColors.hairline),
+        disabledBorder: border(AppColors.hairline),
+        focusedBorder: border(AppColors.secondaryAccent, 1.5),
       ),
     );
   }

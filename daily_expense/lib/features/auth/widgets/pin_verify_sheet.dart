@@ -1,3 +1,4 @@
+import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -8,8 +9,6 @@ import '../data/auth_repository.dart';
 import 'auth_pinput.dart';
 import 'shake_widget.dart';
 
-/// Prompts the user to verify their account PIN via POST /v1/auth/verify-pin.
-/// Returns true if verified, false/null if dismissed.
 Future<bool> showPinVerifySheet(
   BuildContext context, {
   required String title,
@@ -61,6 +60,7 @@ class _PinVerifySheetState extends State<_PinVerifySheet> {
       final ok = await AuthRepository.instance.verifyPin(pin);
       if (!mounted) return;
       if (ok) {
+        HapticFeedback.mediumImpact();
         Navigator.pop(context, true);
       } else {
         _fail('Wrong PIN. Please try again.');
@@ -98,96 +98,88 @@ class _PinVerifySheetState extends State<_PinVerifySheet> {
 
     return Padding(
       padding: EdgeInsets.only(bottom: bottomInset),
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(24, 16, 24, 28),
-        decoration: const BoxDecoration(
-          color: AppColors.background,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-        ),
+      child: LiquidGlassBox(
+        borderRadius: 30,
+        color: const Color(0xF0181A22),
         child: SafeArea(
           top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 40,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.circular(2),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 36,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.sheetHandle,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 20),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryAccent.withValues(alpha: 0.14),
-                  shape: BoxShape.circle,
+                const SizedBox(height: 20),
+                Container(
+                  width: 52,
+                  height: 52,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    gradient: LinearGradient(
+                      colors: AppColors.mintCardGradient,
+                    ),
+                  ),
+                  child: const Icon(
+                    Icons.lock_outline_rounded,
+                    color: AppColors.textOnPastel,
+                    size: 24,
+                  ),
                 ),
-                child: const Icon(
-                  Icons.lock_outline_rounded,
-                  color: AppColors.primaryAccent,
-                  size: 26,
-                ),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                widget.title,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
-                  fontSize: 19,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                widget.subtitle,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: AppColors.textMuted,
-                  fontSize: 13,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 24),
-              ShakeWidget(
-                key: _shakeKey,
-                child: AuthPinput(
-                  controller: _pinCtrl,
-                  length: AuthConfig.pinLength,
-                  enabled: !_verifying,
-                  obscure: true,
-                  onChanged: (_) {
-                    if (_error != null) setState(() => _error = null);
-                  },
-                  onCompleted: _verify,
-                ),
-              ),
-              if (_error != null) ...[
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
                 Text(
-                  _error!,
+                  widget.title,
+                  textAlign: TextAlign.center,
+                  style: AppText.displayFont(fontSize: 20),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  widget.subtitle,
                   textAlign: TextAlign.center,
                   style: const TextStyle(
-                    color: Colors.redAccent,
+                    color: AppColors.textMuted,
                     fontSize: 13,
-                    fontWeight: FontWeight.w500,
+                    height: 1.4,
                   ),
                 ),
-              ],
-              if (_verifying) ...[
-                const SizedBox(height: 16),
-                const SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2.5,
-                    color: AppColors.primaryAccent,
+                const SizedBox(height: 24),
+                ShakeWidget(
+                  key: _shakeKey,
+                  child: AuthPinput(
+                    controller: _pinCtrl,
+                    length: AuthConfig.pinLength,
+                    enabled: !_verifying,
+                    obscure: true,
+                    onChanged: (_) {
+                      if (_error != null) setState(() => _error = null);
+                    },
+                    onCompleted: _verify,
                   ),
                 ),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: AppColors.danger,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+                if (_verifying) ...[
+                  const SizedBox(height: 16),
+                  const CupertinoActivityIndicator(radius: 11),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

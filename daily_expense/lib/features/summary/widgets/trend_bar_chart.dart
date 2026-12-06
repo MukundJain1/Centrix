@@ -1,6 +1,6 @@
 import 'dart:math' as math;
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/theme/colors.dart';
 
@@ -25,7 +25,6 @@ class TrendBarChart extends StatefulWidget {
     required this.compact,
     this.benchmarkValue,
     this.benchmarkLabel,
-    this.height = 200,
   });
 
   final List<String> labels;
@@ -34,280 +33,458 @@ class TrendBarChart extends StatefulWidget {
   final String Function(double) compact;
   final double? benchmarkValue;
   final String? benchmarkLabel;
-  final double height;
 
   @override
   State<TrendBarChart> createState() => _TrendBarChartState();
 }
 
-class _TrendBarChartState extends State<TrendBarChart> {
-  int? _selected;
+class _TrendBarChartState extends State<TrendBarChart>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _animCtrl;
+  int? _selectedIndex;
 
   @override
-  void didUpdateWidget(covariant TrendBarChart old) {
-    super.didUpdateWidget(old);
-    if (old.labels.length != widget.labels.length) _selected = null;
+  void initState() {
+    super.initState();
+    _animCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 700),
+    )..forward();
+    if (widget.labels.isNotEmpty) {
+      _selectedIndex = widget.labels.length - 1;
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant TrendBarChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.labels.length != widget.labels.length) {
+      _selectedIndex =
+          widget.labels.isNotEmpty ? widget.labels.length - 1 : null;
+      _animCtrl.forward(from: 0);
+    }
+  }
+
+  @override
+  void dispose() {
+    _animCtrl.dispose();
+    super.dispose();
+  }
+
+  void _selectAtDx(double dx, double width) {
+    final count = widget.labels.length;
+    if (count == 0 || width <= 0) return;
+    const leftPad = 40.0;
+    const rightPad = 24.0;
+    final plotW = math.max(1.0, width - leftPad - rightPad);
+    final rel = ((dx - leftPad) / plotW).clamp(0.0, 0.9999);
+    final idx = (rel * count).floor().clamp(0, count - 1);
+    if (_selectedIndex != idx) {
+      HapticFeedback.selectionClick();
+      setState(() => _selectedIndex = idx);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final seriesMax = widget.series
-        .expand((s) => s.values)
-        .fold<double>(0, (m, v) => v > m ? v : m);
+    final values = widget.series.isNotEmpty
+        ? widget.series.first.values
+        : const <double>[];
+    final count = widget.labels.length;
 
-    final bench = widget.benchmarkValue ?? 0;
-    final maxValue = math.max(seriesMax, bench);
-
-    if (seriesMax <= 0) {
-      return SizedBox(
-        height: widget.height,
-        child: const Center(
+    if (count == 0 || values.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 28),
+        child: Center(
           child: Text(
-            'No spending in this period',
-            style: TextStyle(color: AppColors.textMuted),
+            'No trend data in this window yet.',
+            style: TextStyle(color: AppColors.textMuted, fontSize: 13),
           ),
         ),
       );
     }
 
-    final showValues = widget.series.length == 1;
+    final safeIdx = (_selectedIndex ?? (count - 1)).clamp(0, count - 1);
+    final selectedVal = safeIdx < values.length ? values[safeIdx] : 0.0;
+    final selectedLabel = widget.labels[safeIdx];
+    final target = widget.benchmarkValue;
+    final overTarget = target != null && target > 0 && selectedVal > target;
 
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (bench > 0 && widget.benchmarkLabel != null) ...[
-          Row(
-            children: [
-              Container(
-                width: 14,
-                height: 2,
-                color: AppColors.warning,
-              ),
-              const SizedBox(width: 6),
-              Text(
-                '${widget.benchmarkLabel}: ${widget.format(bench)}',
-                style: const TextStyle(
-                  color: AppColors.warning,
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-        ],
-        SizedBox(
-          height: widget.height,
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              const labelHeight = 22.0;
-              const valueHeight = 16.0;
-              final areaHeight = constraints.maxHeight - labelHeight;
-              final barMax = areaHeight - (showValues ? valueHeight + 2 : 4);
-              final benchBottom = bench > 0 && maxValue > 0
-                  ? (bench / maxValue * barMax).clamp(2.0, barMax)
-                  : null;
-
-              return Stack(
-                children: [
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    top: 0,
-                    height: areaHeight,
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        for (var i = 0; i < 3; i++)
-                          Container(
-                            height: 1,
-                            color: Colors.white.withValues(alpha: 0.05),
-                          ),
-                      ],
-                    ),
-                  ),
-                  if (benchBottom != null)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: labelHeight + benchBottom,
-                      child: Container(
-                        height: 1.2,
-                        color: AppColors.warning.withValues(alpha: 0.6),
-                      ),
-                    ),
-                  Row(
-                    children: [
-                      for (var i = 0; i < widget.labels.length; i++)
-                        Expanded(
-                          child: GestureDetector(
-                            behavior: HitTestBehavior.opaque,
-                            onTap: () => setState(
-                              () => _selected = _selected == i ? null : i,
-                            ),
-                            child: Column(
-                              children: [
-                                SizedBox(
-                                  height: areaHeight,
-                                  child: Row(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
-                                      for (final s in widget.series)
-                                        Flexible(
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 1.5,
-                                            ),
-                                            child: ConstrainedBox(
-                                              constraints: const BoxConstraints(
-                                                maxWidth: 28,
-                                              ),
-                                              child: _bar(
-                                                s,
-                                                s.values[i],
-                                                maxValue,
-                                                barMax,
-                                                showValues,
-                                                i,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                    ],
-                                  ),
-                                ),
-                                SizedBox(
-                                  height: labelHeight,
-                                  child: Center(
-                                    child: FittedBox(
-                                      fit: BoxFit.scaleDown,
-                                      child: Text(
-                                        widget.labels[i],
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          fontWeight: _selected == i
-                                              ? FontWeight.bold
-                                              : FontWeight.normal,
-                                          color: _selected == i
-                                              ? AppColors.textPrimary
-                                              : AppColors.textMuted,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 10),
-        _details(),
-      ],
-    );
-  }
-
-  Widget _bar(
-    ChartSeries s,
-    double value,
-    double maxValue,
-    double barMax,
-    bool showValue,
-    int index,
-  ) {
-    final dimmed = _selected != null && _selected != index;
-    final overBudget = (widget.benchmarkValue ?? 0) > 0 &&
-        widget.series.length == 1 &&
-        value > widget.benchmarkValue!;
-    final baseColor = overBudget ? AppColors.danger : s.color;
-    final color = dimmed ? baseColor.withValues(alpha: 0.3) : baseColor;
-    final height = value <= 0
-        ? 0.0
-        : (value / maxValue * barMax).clamp(3.0, barMax).toDouble();
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.end,
-      children: [
-        if (showValue && value > 0)
-          SizedBox(
-            height: 16,
-            child: FittedBox(
-              fit: BoxFit.scaleDown,
-              child: Text(
-                widget.compact(value),
-                style: TextStyle(
-                  color: overBudget ? AppColors.danger : AppColors.textMuted,
-                  fontSize: 10,
-                ),
-              ),
-            ),
-          ),
-        if (showValue && value > 0) const SizedBox(height: 2),
-        AnimatedContainer(
-          duration: const Duration(milliseconds: 300),
-          curve: Curves.easeOut,
-          width: double.infinity,
-          height: height,
+        // Responsive Scrubbing Pill Header (never overflows even on 320px screens)
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           decoration: BoxDecoration(
-            color: color,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(6)),
+            color: AppColors.background.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.hairline),
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _details() {
-    final i = _selected;
-    if (i == null || i >= widget.labels.length) {
-      return const Text(
-        'Tap a bar for exact amounts',
-        style: TextStyle(color: AppColors.textMuted, fontSize: 12),
-      );
-    }
-    return Wrap(
-      spacing: 14,
-      runSpacing: 6,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        Text(
-          widget.labels[i],
-          style: const TextStyle(
-            color: AppColors.textPrimary,
-            fontWeight: FontWeight.bold,
-            fontSize: 13,
-          ),
-        ),
-        for (final s in widget.series)
-          Row(
-            mainAxisSize: MainAxisSize.min,
+          child: Row(
             children: [
               Container(
                 width: 8,
                 height: 8,
-                decoration: BoxDecoration(color: s.color, shape: BoxShape.circle),
+                decoration: BoxDecoration(
+                  color: overTarget
+                      ? AppColors.danger
+                      : AppColors.secondaryAccent,
+                  shape: BoxShape.circle,
+                ),
               ),
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  selectedLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              if (target != null && target > 0) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: (overTarget
+                              ? AppColors.danger
+                              : AppColors.primaryAccent)
+                          .withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(
+                      overTarget
+                          ? '+${widget.compact(selectedVal - target)} over'
+                          : '${widget.compact(target - selectedVal)} left',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: overTarget
+                            ? AppColors.danger
+                            : AppColors.primaryAccent,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+              const SizedBox(width: 8),
               Text(
-                widget.series.length == 1
-                    ? widget.format(s.values[i])
-                    : '${s.name} ${widget.format(s.values[i])}',
-                style: const TextStyle(
-                  color: AppColors.textMuted,
-                  fontSize: 13,
+                widget.format(selectedVal),
+                style: AppText.displayFont(
+                  fontSize: 15.5,
+                  color: overTarget
+                      ? AppColors.danger
+                      : AppColors.secondaryAccent,
+                  tabular: true,
                 ),
               ),
             ],
           ),
+        ),
+        const SizedBox(height: 14),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final chartW = constraints.maxWidth;
+            return GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (d) => _selectAtDx(d.localPosition.dx, chartW),
+              onHorizontalDragUpdate: (d) =>
+                  _selectAtDx(d.localPosition.dx, chartW),
+              child: ClipRect(
+                child: SizedBox(
+                  width: chartW,
+                  height: 194,
+                  child: AnimatedBuilder(
+                    animation: _animCtrl,
+                    builder: (context, _) {
+                      final progress =
+                          Curves.easeOutCubic.transform(_animCtrl.value);
+                      return CustomPaint(
+                        size: Size(chartW, 194),
+                        painter: _Iso3dBarPainter(
+                          labels: widget.labels,
+                          values: values,
+                          selectedIndex: safeIdx,
+                          progress: progress,
+                          benchmarkValue: widget.benchmarkValue,
+                          benchmarkLabel: widget.benchmarkLabel,
+                          compact: widget.compact,
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Tap or slide bars to inspect',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(color: AppColors.textMuted, fontSize: 11),
+              ),
+            ),
+            if (target != null && target > 0) ...[
+              const SizedBox(width: 8),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 12,
+                    height: 2,
+                    color: AppColors.primaryAccent,
+                  ),
+                  const SizedBox(width: 5),
+                  Text(
+                    '${widget.benchmarkLabel ?? 'Target'}: ${widget.compact(target)}',
+                    style: const TextStyle(
+                      color: AppColors.primaryAccent,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
       ],
     );
+  }
+}
+
+class _Iso3dBarPainter extends CustomPainter {
+  _Iso3dBarPainter({
+    required this.labels,
+    required this.values,
+    required this.selectedIndex,
+    required this.progress,
+    required this.compact,
+    this.benchmarkValue,
+    this.benchmarkLabel,
+  });
+
+  final List<String> labels;
+  final List<double> values;
+  final int selectedIndex;
+  final double progress;
+  final String Function(double) compact;
+  final double? benchmarkValue;
+  final String? benchmarkLabel;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const leftPad = 40.0;
+    // Extra right padding reserves room for the rightmost bar's 3D extrusion (`depthX`)
+    // and half of the rightmost X-axis label so nothing ever clips or overflows!
+    const rightPad = 24.0;
+    const topPad = 16.0;
+    const bottomPad = 28.0;
+
+    final plotW = size.width - leftPad - rightPad;
+    final plotH = size.height - topPad - bottomPad;
+    if (plotW <= 0 || plotH <= 0) return;
+
+    double maxVal = 0;
+    for (final v in values) {
+      if (v > maxVal) maxVal = v;
+    }
+    if (benchmarkValue != null && benchmarkValue! > maxVal) {
+      maxVal = benchmarkValue!;
+    }
+    if (maxVal <= 0) maxVal = 100;
+    maxVal *= 1.15;
+
+    // 1. Horizontal Gridlines + Y-axis labels
+    final gridPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.06)
+      ..strokeWidth = 1;
+
+    for (int step = 0; step <= 3; step++) {
+      final ratio = step / 3.0;
+      final y = topPad + plotH * (1 - ratio);
+      canvas.drawLine(
+        Offset(leftPad, y),
+        Offset(leftPad + plotW + 10, y),
+        gridPaint,
+      );
+
+      final tp = TextPainter(
+        text: TextSpan(
+          text: compact(maxVal * ratio),
+          style: const TextStyle(
+            color: AppColors.textMuted,
+            fontSize: 9.5,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout(maxWidth: leftPad - 4);
+      tp.paint(canvas, Offset(0, y - tp.height / 2));
+    }
+
+    // 2. 3D Extruded Columns (proportionally sized to slotW)
+    final count = labels.length;
+    final slotW = plotW / count;
+    final barW = (slotW * 0.44).clamp(7.0, 24.0);
+    final depthX = (barW * 0.32).clamp(3.0, 7.5);
+    final depthY = (barW * 0.22).clamp(2.5, 5.5);
+
+    // Label stride adapts to width & item count so labels never collide
+    final stride = count > 10 ? 3 : (count > 7 || size.width < 340 ? 2 : 1);
+
+    for (int i = 0; i < count; i++) {
+      final val = i < values.length ? values[i] : 0.0;
+      final isSelected = i == selectedIndex;
+      final isOver = benchmarkValue != null &&
+          benchmarkValue! > 0 &&
+          val > benchmarkValue!;
+
+      // Shift center slightly left by half of depthX so bar + 3D side stay centered in slot
+      final centerX = leftPad + slotW * (i + 0.5) - depthX * 0.35;
+      final left = centerX - barW / 2;
+      final bottom = topPad + plotH;
+
+      // Subtle track pillar behind each bar
+      final trackRect = RRect.fromRectAndRadius(
+        Rect.fromLTRB(left, topPad, left + barW, bottom),
+        const Radius.circular(5),
+      );
+      canvas.drawRRect(
+        trackRect,
+        Paint()..color = Colors.white.withValues(alpha: 0.025),
+      );
+
+      final rawH = (val / maxVal) * plotH * progress;
+      final h = val > 0 ? math.max(6.0, rawH) : 2.0;
+      final top = bottom - h;
+
+      final List<Color> frontColors = isOver
+          ? [const Color(0xFFFF7B80), AppColors.danger]
+          : isSelected
+              ? AppColors.voltCardGradient
+              : [
+                  AppColors.primaryAccent.withValues(alpha: 0.68),
+                  AppColors.primaryAccent.withValues(alpha: 0.34),
+                ];
+
+      final Color topCapColor = isOver
+          ? const Color(0xFFFFA3A6)
+          : isSelected
+              ? const Color(0xFFFAFFBE)
+              : AppColors.primaryAccent.withValues(alpha: 0.88);
+
+      final Color sideShadeColor = isOver
+          ? const Color(0xFFB8292E)
+          : isSelected
+              ? const Color(0xFF9EB03A)
+              : const Color(0xFF5D8A86).withValues(alpha: 0.58);
+
+      if (val > 0) {
+        if (isSelected) {
+          canvas.drawRect(
+            Rect.fromLTRB(left - 2, top, left + barW + depthX + 2, bottom),
+            Paint()
+              ..color = frontColors.first.withValues(alpha: 0.24)
+              ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 10),
+          );
+        }
+
+        // Top 3D diamond cap
+        final topPath = Path()
+          ..moveTo(left, top)
+          ..lineTo(left + depthX, top - depthY)
+          ..lineTo(left + barW + depthX, top - depthY)
+          ..lineTo(left + barW, top)
+          ..close();
+        canvas.drawPath(topPath, Paint()..color = topCapColor);
+
+        // Right 3D extruded face
+        final sidePath = Path()
+          ..moveTo(left + barW, top)
+          ..lineTo(left + barW + depthX, top - depthY)
+          ..lineTo(left + barW + depthX, bottom - depthY)
+          ..lineTo(left + barW, bottom)
+          ..close();
+        canvas.drawPath(sidePath, Paint()..color = sideShadeColor);
+
+        // Front main gradient face
+        final frontRect = Rect.fromLTRB(left, top, left + barW, bottom);
+        final frontPaint = Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: frontColors,
+          ).createShader(frontRect);
+        canvas.drawRect(frontRect, frontPaint);
+      }
+
+      if (i % stride == 0 || isSelected) {
+        final labelPainter = TextPainter(
+          text: TextSpan(
+            text: labels[i],
+            style: TextStyle(
+              color: isSelected
+                  ? AppColors.secondaryAccent
+                  : AppColors.textMuted,
+              fontSize: 10,
+              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+
+        // Clamp label X strictly inside [leftPad - 4, size.width - labelPainter.width - 2]
+        final rawX = (centerX + depthX * 0.35) - labelPainter.width / 2;
+        final double maxAllowedX =
+            math.max(leftPad - 4.0, size.width - labelPainter.width - 2.0);
+        final double clampedX =
+            rawX.clamp(leftPad - 4.0, maxAllowedX).toDouble();
+        labelPainter.paint(canvas, Offset(clampedX, bottom + 8.0));
+      }
+    }
+
+    // 3. Dashed Target Benchmark Line across the 3D stage
+    if (benchmarkValue != null &&
+        benchmarkValue! > 0 &&
+        benchmarkValue! <= maxVal) {
+      final targetY = topPad + plotH * (1 - (benchmarkValue! / maxVal));
+      final dashPaint = Paint()
+        ..color = AppColors.primaryAccent.withValues(alpha: 0.85)
+        ..strokeWidth = 1.5;
+
+      final maxLineX = leftPad + plotW + 10;
+      double x = leftPad;
+      while (x < maxLineX) {
+        canvas.drawLine(
+          Offset(x, targetY),
+          Offset(math.min(x + 5, maxLineX), targetY),
+          dashPaint,
+        );
+        x += 9;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _Iso3dBarPainter old) {
+    return old.selectedIndex != selectedIndex ||
+        old.progress != progress ||
+        old.values != values ||
+        old.benchmarkValue != benchmarkValue;
   }
 }
