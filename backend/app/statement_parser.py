@@ -6,12 +6,20 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
+import time
 import openpyxl
 from pypdf import PdfReader
 from pypdf.errors import DependencyError
 
 from .errors import ApiError
+import logging
 
+from collections.abc import Callable
+
+logger = logging.getLogger(__name__)
+MAX_PDF_PAGES = 300
+PDF_TIME_BUDGET_SECONDS = 40.0
+ProgressCallback = Callable[[int, int, str], None]  # (done, total, label)
 
 @dataclass
 class ParsedStatementRow:
@@ -460,23 +468,55 @@ def _try_decrypt_pdf(reader: PdfReader, password: str | None) -> bool:
             continue
     return False
 
-
-def _extract_rows_from_pages(
+def _page_texts(
     reader: PdfReader,
-    use_layout_mode: bool = False,
-) -> tuple[list[ParsedStatementRow], int]:
+    use_layout_mode: bool,
+    deadline: float,
+    progress_cb: "ProgressCallback | None",
+    label: str,
+) -> list[str]:
+    texts: list[str] = []
+    total = len(reader.pages)
+
+    for index, page in enumerate(reader.pages):
+        if time.monotonic() > deadline:
+            raise ApiError(
+                422,
+                "PDF_TOO_LARGE",
+                "This statement is too large to read in one go. "
+                "Please download a shorter date range, or use the CSV/Excel version.",
+            )
+        try:
+            if use_layout_mode:
+                try:
+                    text = page.extract_text(extraction_mode="layout") or ""
+                except DependencyError:
+                    raise
+                except Exception:
+                    text = page.extract_text() or ""
+            else:
+                text = page.extract_text() or ""
+        except DependencyError:
+            raise
+        except Exception:
+            logger.warning("PDF page %s could not be read", index + 1, exc_info=True)
+            text = ""
+
+        texts.append(text)
+        if progress_cb is not None:
+            try:
+                progress_cb(index + 1, total, label)
+            except Exception:  # progress reporting must never break parsing
+                pass
+
+    return texts
+
+
+def _rows_from_texts(page_texts: list[str]) -> tuple[list[ParsedStatementRow], int]:
     logical_lines: list[str] = []
     total_extracted_chars = 0
 
-    for page in reader.pages:
-        if use_layout_mode:
-            try:
-                page_text = page.extract_text(extraction_mode="layout") or ""
-            except Exception:
-                page_text = page.extract_text() or ""
-        else:
-            page_text = page.extract_text() or ""
-
+    for page_text in page_texts:
         total_extracted_chars += len(page_text.strip())
         for raw_line in page_text.splitlines():
             line = re.sub(r"\s+", " ", raw_line).strip()
@@ -572,7 +612,11 @@ def _extract_rows_from_pages(
     return parsed, total_extracted_chars
 
 
-def parse_pdf_bytes(data: bytes, password: str | None = None) -> list[ParsedStatementRow]:
+def parse_pdf_bytes(
+    data: bytes,
+    password: str | None = None,
+    progress_cb: "ProgressCallback | None" = None,
+) -> list[ParsedStatementRow]:
     try:
         reader = PdfReader(io.BytesIO(data))
     except Exception as exc:
@@ -594,19 +638,47 @@ def parse_pdf_bytes(data: bytes, password: str | None = None) -> list[ParsedStat
             )
 
     try:
-        parsed, total_extracted_chars = _extract_rows_from_pages(
-            reader, use_layout_mode=False
+        total_pages = len(reader.pages)
+    except Exception as exc:
+        raise ApiError(422, "INVALID_PDF", f"Could not read PDF pages: {exc}") from exc
+
+    if total_pages > MAX_PDF_PAGES:
+        raise ApiError(
+            422,
+            "PDF_TOO_LARGE",
+            f"This statement has {total_pages} pages (limit is {MAX_PDF_PAGES}). "
+            "Please download a shorter date range.",
         )
-        if not parsed and total_extracted_chars >= 30:
-            parsed, _ = _extract_rows_from_pages(reader, use_layout_mode=True)
+
+    deadline = time.monotonic() + PDF_TIME_BUDGET_SECONDS
+    parsed: list[ParsedStatementRow] = []
+    total_chars = 0
+
+    try:
+        texts = _page_texts(reader, False, deadline, progress_cb, "Reading pages")
+        parsed, total_chars = _rows_from_texts(texts)
+        if not parsed and total_chars >= 30:
+            texts = _page_texts(
+                reader, True, deadline, progress_cb, "Re-reading page layout"
+            )
+            parsed, _ = _rows_from_texts(texts)
+    except ApiError:
+        raise
     except DependencyError as exc:
         raise ApiError(
             500,
             "MISSING_PDF_CRYPTO",
             "Server needs the 'cryptography' package installed to read AES-encrypted PDFs.",
         ) from exc
+    except Exception as exc:
+        logger.exception("PDF statement parsing failed")
+        raise ApiError(
+            422,
+            "PDF_PARSE_FAILED",
+            "We couldn't read this PDF's layout. Please try the CSV/Excel version from netbanking.",
+        ) from exc
 
-    if total_extracted_chars < 30:
+    if total_chars < 30:
         raise ApiError(
             422,
             "SCANNED_PDF_UNSUPPORTED",
@@ -615,15 +687,50 @@ def parse_pdf_bytes(data: bytes, password: str | None = None) -> list[ParsedStat
 
     return parsed
 
+def verify_pdf_access(data: bytes, password: str | None = None) -> int:
+    """Validate PDF readability, password, and page limit. Returns page count."""
+    try:
+        reader = PdfReader(io.BytesIO(data))
+    except Exception as exc:
+        raise ApiError(422, "INVALID_PDF", f"Could not read PDF file: {exc}") from exc
+
+    if reader.is_encrypted:
+        if not _try_decrypt_pdf(reader, password):
+            if not password:
+                raise ApiError(
+                    422,
+                    "PDF_PASSWORD_REQUIRED",
+                    "This bank statement PDF is password-protected. Please enter its password.",
+                )
+            raise ApiError(
+                422,
+                "INVALID_PDF_PASSWORD",
+                "Incorrect PDF password. Try the exact password format from your bank email.",
+            )
+
+    try:
+        total_pages = len(reader.pages)
+    except Exception as exc:
+        raise ApiError(422, "INVALID_PDF", f"Could not read PDF pages: {exc}") from exc
+
+    if total_pages > MAX_PDF_PAGES:
+        raise ApiError(
+            422,
+            "PDF_TOO_LARGE",
+            f"This statement has {total_pages} pages (limit is {MAX_PDF_PAGES}). "
+            "Please download a shorter date range.",
+        )
+    return total_pages
 
 def parse_bank_statement(
     filename: str,
     data: bytes,
     password: str | None = None,
+    progress_cb: "ProgressCallback | None" = None,
 ) -> tuple[str, list[ParsedStatementRow]]:
     lower_name = filename.lower().strip()
     if lower_name.endswith(".pdf"):
-        return "pdf", parse_pdf_bytes(data, password=password)
+        return "pdf", parse_pdf_bytes(data, password=password, progress_cb=progress_cb)
     if lower_name.endswith(".csv"):
         return "csv", parse_csv_bytes(data)
     if lower_name.endswith(".xlsx"):

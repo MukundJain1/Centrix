@@ -1,13 +1,16 @@
+import asyncio
 import calendar
 import re
+import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from typing import Any
 from fastapi import APIRouter, Depends, File, Form, Query, Response, UploadFile
 from sqlalchemy import ColumnElement, delete, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..categorizer import (
@@ -27,7 +30,7 @@ from ..categorizer import (
 from ..db import get_session
 from ..deps import current_user
 from ..errors import ApiError
-from ..models import CategoryBudget, Transaction, User, UserProfile, MerchantRule
+from ..models import CategoryBudget, MerchantRule, Transaction, User, UserProfile
 from ..schemas import (
     BatchImportOut,
     BucketPointOut,
@@ -47,7 +50,11 @@ from ..schemas import (
     TransactionOut,
     TransactionUpdateIn,
 )
-from ..statement_parser import extract_narration_details, parse_bank_statement
+from ..statement_parser import (
+    extract_narration_details,
+    parse_bank_statement,
+    verify_pdf_access,
+)
 from ..timeutil import as_utc, utcnow
 
 router = APIRouter(prefix="/v1/transactions", tags=["transactions"])
@@ -595,82 +602,67 @@ async def get_passbook(
 
 
 # ---------------------------------------------------------------------------
-# Bank Statement Import (Preview + Confirm)
+# Bank Statement Import (Async Progress Preview + Confirm)
 # ---------------------------------------------------------------------------
 
+_IMPORT_JOBS: dict[str, dict[str, Any]] = {}
+_BACKGROUND_TASKS: set[asyncio.Task[None]] = set()
+_IMPORT_JOB_TTL_SECONDS = 600.0
 
-@router.post("/import/preview", response_model=StatementPreviewOut)
-async def preview_bank_statement(
-    file: UploadFile = File(...),
-    password: str | None = Form(default=None),
-    tz_offset_minutes: int = Form(default=330),
-    user: User = Depends(current_user),
-    session: AsyncSession = Depends(get_session),
-):
-    raw_bytes = await file.read()
-    if not raw_bytes:
-        raise ApiError(422, "EMPTY_FILE", "The uploaded statement file is empty.")
-    if len(raw_bytes) > 15 * 1024 * 1024:
-        raise ApiError(413, "FILE_TOO_LARGE", "Statement file must be under 15 MB.")
-
-    filename = file.filename or "statement.pdf"
-    detected_fmt, parsed_rows = parse_bank_statement(
-        filename, raw_bytes, password=password
-    )
-    if not parsed_rows:
-        raise ApiError(
-            422,
-            "NO_DEBITS_FOUND",
-            "No transactions were found in this file. Make sure it is a bank account statement.",
-        )
-
-    cat_flags, builtin_map = await get_user_category_state(session, user.id)
-    allowed_cats = set(cat_flags.keys())
-
-    existing = (
-        await session.scalars(
-            select(Transaction).where(Transaction.user_id == user.id)
-        )
-    ).all()
-
-    offset_mins = max(-720, min(840, tz_offset_minutes))
-    tz = timezone(timedelta(minutes=offset_mins))
-
-    existing_utrs = {t.utr_ref for t in existing if t.utr_ref}
-    existing_fingerprints = {
-        (
-            as_utc(t.occurred_at).astimezone(tz).date(),
-            Decimal(str(t.amount)).quantize(Decimal("0.01")),
-            t.normalized_payee,
-            t.tx_type or "expense",
-        )
-        for t in existing
-    }
-    existing_amount_date_type = {
-        (
-            as_utc(t.occurred_at).astimezone(tz).date(),
-            Decimal(str(t.amount)).quantize(Decimal("0.01")),
-            t.tx_type or "expense",
-        )
-        for t in existing
-    }
-
+def _prune_old_import_jobs() -> None:
+    cutoff = time.monotonic() - _IMPORT_JOB_TTL_SECONDS
+    stale = []
+    for k, v in _IMPORT_JOBS.items():
+        created_at = v.get("created_at", 0)
+        if isinstance(created_at, (int, float, str)) and float(created_at) < cutoff:
+            stale.append(k)
+    for k in stale:
+        _IMPORT_JOBS.pop(k, None)
+def _build_statement_preview_in_memory(
+    *,
+    filename: str,
+    detected_fmt: str,
+    parsed_rows,
+    allowed_cats: set[str],
+    builtin_map: dict[str, str],
+    rules_by_key: dict[str, MerchantRule],
+    existing_utrs: set[str],
+    existing_fingerprints: set[tuple],
+    existing_amount_date_type: set[tuple],
+    on_row_progress: Callable[[int, int], None] | None = None,
+) -> StatementPreviewOut:
     preview_rows: list[StatementRowPreviewOut] = []
     new_count = 0
     dup_count = 0
     total_new_amount = Decimal("0.00")
+    total_rows = len(parsed_rows)
+    fallback_other = builtin_map.get("Other", "Other")
 
     for idx, row in enumerate(parsed_rows):
-        cat, norm_payee, norm_vpa, resolved_tx_type = await classify_payee(
-            session,
-            user.id,
-            row.merchant,
-            row.payee_vpa,
-            allowed_categories=allowed_cats,
-            builtin_name_map=builtin_map,
-            tx_type=row.tx_type,
-            raw_note=row.raw_narration,
-        )
+        norm_payee = normalize_payee(row.merchant)
+        norm_vpa = normalize_vpa(row.payee_vpa)
+        keys = build_rule_keys(norm_payee, norm_vpa)
+        searchable = f"{norm_payee} {norm_vpa or ''} {row.raw_narration.lower()}".strip()
+
+        matched_rule = next((rules_by_key[k] for k in keys if k in rules_by_key), None)
+
+        if row.tx_type == "income":
+            resolved_tx_type = "income"
+            cat = classify_income_label(searchable)
+        elif row.tx_type == "moved" or any(kw in searchable for kw in _ATM_OR_SELF_KEYWORDS):
+            resolved_tx_type = "moved"
+            cat = builtin_map.get("Friends & Family", "Friends & Family")
+        else:
+            resolved_tx_type = "expense"
+            if matched_rule and matched_rule.category in allowed_cats:
+                cat = matched_rule.category
+            else:
+                cat = fallback_other
+                for cat_name, kws in _KEYWORD_MAP:
+                    if any(kw in searchable for kw in kws):
+                        cat = builtin_map.get(cat_name, cat_name)
+                        break
+
         fp = (row.occurred_date, row.amount, norm_payee, resolved_tx_type)
         amt_date_fp = (row.occurred_date, row.amount, resolved_tx_type)
         is_dup = bool(
@@ -705,6 +697,9 @@ async def preview_bank_statement(
             )
         )
 
+        if on_row_progress is not None and (idx % 25 == 0 or idx + 1 == total_rows):
+            on_row_progress(idx + 1, total_rows)
+
     return StatementPreviewOut(
         file_name=filename,
         detected_format=detected_fmt,
@@ -713,6 +708,249 @@ async def preview_bank_statement(
         duplicate_count=dup_count,
         total_new_amount=float(total_new_amount),
         rows=preview_rows,
+    )
+
+
+async def _load_import_context(
+    session: AsyncSession, user_id: uuid.UUID, tz_offset_minutes: int
+):
+    cat_flags, builtin_map = await get_user_category_state(session, user_id)
+    allowed_cats = set(cat_flags.keys())
+
+    existing = (
+        await session.scalars(select(Transaction).where(Transaction.user_id == user_id))
+    ).all()
+    rules = (
+        await session.scalars(select(MerchantRule).where(MerchantRule.user_id == user_id))
+    ).all()
+    rules_by_key = {r.match_key: r for r in rules}
+
+    offset_mins = max(-720, min(840, tz_offset_minutes))
+    tz = timezone(timedelta(minutes=offset_mins))
+
+    existing_utrs = {t.utr_ref for t in existing if t.utr_ref}
+    existing_fingerprints = {
+        (
+            as_utc(t.occurred_at).astimezone(tz).date(),
+            Decimal(str(t.amount)).quantize(Decimal("0.01")),
+            t.normalized_payee,
+            t.tx_type or "expense",
+        )
+        for t in existing
+    }
+    existing_amount_date_type = {
+        (
+            as_utc(t.occurred_at).astimezone(tz).date(),
+            Decimal(str(t.amount)).quantize(Decimal("0.01")),
+            t.tx_type or "expense",
+        )
+        for t in existing
+    }
+    return (
+        allowed_cats,
+        builtin_map,
+        rules_by_key,
+        existing_utrs,
+        existing_fingerprints,
+        existing_amount_date_type,
+    )
+
+
+@router.post("/import/preview/start")
+async def start_bank_statement_preview(
+    file: UploadFile = File(...),
+    password: str | None = Form(default=None),
+    tz_offset_minutes: int = Form(default=330),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    _prune_old_import_jobs()
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise ApiError(422, "EMPTY_FILE", "The uploaded statement file is empty.")
+    if len(raw_bytes) > 15 * 1024 * 1024:
+        raise ApiError(413, "FILE_TOO_LARGE", "Statement file must be under 15 MB.")
+
+    filename = file.filename or "statement.pdf"
+    total_pages = 0
+    if filename.lower().strip().endswith(".pdf"):
+        total_pages = await asyncio.to_thread(
+            verify_pdf_access, raw_bytes, password=password
+        )
+
+    # Preload DB state now while request session is open (zero DB calls in background task)
+    (
+        allowed_cats,
+        builtin_map,
+        rules_by_key,
+        existing_utrs,
+        existing_fingerprints,
+        existing_amount_date_type,
+    ) = await _load_import_context(session, user.id, tz_offset_minutes)
+
+    job_id = uuid.uuid4().hex
+    job: dict[str, Any]  = {
+        "user_id": user.id,
+        "created_at": time.monotonic(),
+        "status": "running",
+        "label": "Reading statement...",
+        "done": 0,
+        "total": total_pages,
+        "pct": 5,
+        "found": 0,
+        "result": None,
+        "error": None,
+    }
+    _IMPORT_JOBS[job_id] = job
+
+    def _run_job() -> None:
+        try:
+            def _on_page(done: int, total: int, label: str) -> None:
+                job["label"] = label
+                job["done"] = done
+                job["total"] = total
+                job["pct"] = 5 + int((done / max(1, total)) * 75)
+
+            detected_fmt, parsed_rows = parse_bank_statement(
+                filename, raw_bytes, password=password, progress_cb=_on_page
+            )
+            if not parsed_rows:
+                raise ApiError(
+                    422,
+                    "NO_DEBITS_FOUND",
+                    "No transactions were found in this file. Make sure it is a bank account statement.",
+                )
+
+            job["label"] = "Categorizing transactions"
+            job["found"] = len(parsed_rows)
+            job["done"] = 0
+            job["total"] = len(parsed_rows)
+            job["pct"] = 82
+
+            def _on_row(done: int, total: int) -> None:
+                job["done"] = done
+                job["total"] = total
+                job["pct"] = 82 + int((done / max(1, total)) * 17)
+
+            preview = _build_statement_preview_in_memory(
+                filename=filename,
+                detected_fmt=detected_fmt,
+                parsed_rows=parsed_rows,
+                allowed_cats=allowed_cats,
+                builtin_map=builtin_map,
+                rules_by_key=rules_by_key,
+                existing_utrs=existing_utrs,
+                existing_fingerprints=existing_fingerprints,
+                existing_amount_date_type=existing_amount_date_type,
+                on_row_progress=_on_row,
+            )
+            job["result"] = preview.model_dump(mode="json")
+            job["pct"] = 100
+            job["status"] = "done"
+        except ApiError as exc:
+            job["error"] = (exc.status_code, exc.code, exc.message)
+            job["status"] = "error"
+        except Exception:
+            job["error"] = (
+                422,
+                "PDF_PARSE_FAILED",
+                "Could not read this statement. Try downloading the CSV/Excel version from netbanking.",
+            )
+            job["status"] = "error"
+
+    task = asyncio.create_task(asyncio.to_thread(_run_job))
+    _BACKGROUND_TASKS.add(task)
+    task.add_done_callback(_BACKGROUND_TASKS.discard)
+    return {"job_id": job_id, "total_pages": total_pages}
+
+
+@router.get("/import/preview/status/{job_id}")
+async def get_bank_statement_preview_status(
+    job_id: str,
+    user: User = Depends(current_user),
+):
+    job = _IMPORT_JOBS.get(job_id)
+    if job is None or job.get("user_id") != user.id:
+        raise ApiError(
+            404,
+            "IMPORT_JOB_NOT_FOUND",
+            "Statement scan session expired. Please try again.",
+        )
+
+    status = str(job["status"])
+    if status == "error":
+        _IMPORT_JOBS.pop(job_id, None)
+        status_code, code, message = job["error"]  # type: ignore[misc]
+        raise ApiError(int(status_code), str(code), str(message))
+
+    if status == "done":
+        result = job["result"]
+        _IMPORT_JOBS.pop(job_id, None)
+        return {
+            "status": "done",
+            "label": "Done",
+            "done": job["total"],
+            "total": job["total"],
+            "pct": 100,
+            "found": job["found"],
+            "result": result,
+        }
+
+    return {
+        "status": "running",
+        "label": job["label"],
+        "done": job["done"],
+        "total": job["total"],
+        "pct": job["pct"],
+        "found": job["found"],
+        "result": None,
+    }
+
+
+@router.post("/import/preview", response_model=StatementPreviewOut)
+async def preview_bank_statement(
+    file: UploadFile = File(...),
+    password: str | None = Form(default=None),
+    tz_offset_minutes: int = Form(default=330),
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    raw_bytes = await file.read()
+    if not raw_bytes:
+        raise ApiError(422, "EMPTY_FILE", "The uploaded statement file is empty.")
+    if len(raw_bytes) > 15 * 1024 * 1024:
+        raise ApiError(413, "FILE_TOO_LARGE", "Statement file must be under 15 MB.")
+
+    filename = file.filename or "statement.pdf"
+    detected_fmt, parsed_rows = await asyncio.to_thread(
+        parse_bank_statement, filename, raw_bytes, password=password
+    )
+    if not parsed_rows:
+        raise ApiError(
+            422,
+            "NO_DEBITS_FOUND",
+            "No transactions were found in this file. Make sure it is a bank account statement.",
+        )
+
+    (
+        allowed_cats,
+        builtin_map,
+        rules_by_key,
+        existing_utrs,
+        existing_fingerprints,
+        existing_amount_date_type,
+    ) = await _load_import_context(session, user.id, tz_offset_minutes)
+
+    return _build_statement_preview_in_memory(
+        filename=filename,
+        detected_fmt=detected_fmt,
+        parsed_rows=parsed_rows,
+        allowed_cats=allowed_cats,
+        builtin_map=builtin_map,
+        rules_by_key=rules_by_key,
+        existing_utrs=existing_utrs,
+        existing_fingerprints=existing_fingerprints,
+        existing_amount_date_type=existing_amount_date_type,
     )
 
 
