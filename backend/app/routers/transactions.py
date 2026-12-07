@@ -969,7 +969,8 @@ async def confirm_bank_statement_import(
         )
 
     cat_flags, builtin_map = await get_user_category_state(session, user.id)
-    allowed_cats = set(cat_flags.keys()) | _INCOME_CATEGORIES
+    base_cats = set(cat_flags.keys())
+    allowed_cats = base_cats | _INCOME_CATEGORIES
     fallback_other = builtin_map.get("Other", "Other")
 
     existing = (
@@ -977,6 +978,13 @@ async def confirm_bank_statement_import(
             select(Transaction).where(Transaction.user_id == user.id)
         )
     ).all()
+
+    rules = (
+        await session.scalars(
+            select(MerchantRule).where(MerchantRule.user_id == user.id)
+        )
+    ).all()
+    rules_by_key = {r.match_key: r for r in rules}
 
     offset_mins = max(-720, min(840, tz_offset_minutes))
     tz = timezone(timedelta(minutes=offset_mins))
@@ -1000,9 +1008,11 @@ async def confirm_bank_statement_import(
         for t in existing
     }
 
-    imported_count = 0
+    rows_to_insert: list[dict[str, Any]] = []
+    rules_to_save: dict[tuple[str, str | None], str] = {}
     skipped_duplicates = 0
     total_imported = Decimal("0.00")
+    now = utcnow()
 
     for row in body.rows:
         try:
@@ -1026,9 +1036,14 @@ async def confirm_bank_statement_import(
             skipped_duplicates += 1
             continue
 
-        saved_fixed, saved_spread = await lookup_merchant_rule_prefs(
-            session, user.id, norm_payee, norm_vpa
-        )
+        saved_fixed = False
+        saved_spread = 1
+        for k in build_rule_keys(norm_payee, norm_vpa):
+            if k in rules_by_key:
+                matched_rule = rules_by_key[k]
+                saved_fixed = bool(matched_rule.is_fixed_bill)
+                saved_spread = max(1, int(matched_rule.spread_months or 1))
+                break
 
         if row.category in allowed_cats:
             category = row.category
@@ -1048,50 +1063,60 @@ async def confirm_bank_statement_import(
             "statement", None, payee_vpa=norm_vpa, raw_note=row.raw_narration
         )
 
-        tx = Transaction(
-            user_id=user.id,
-            amount=amt,
-            merchant=row.merchant.strip(),
-            normalized_payee=norm_payee,
-            payee_vpa=norm_vpa,
-            category=category,
-            tx_type=row_type,
-            payment_mode=resolved_mode,
-            is_fixed_bill=saved_fixed,
-            spread_months=saved_spread,
-            source="statement",
-            utr_ref=clean_utr,
-            raw_note=row.raw_narration,
-            occurred_at=occurred_utc,
+        rows_to_insert.append(
+            {
+                "id": uuid.uuid4(),
+                "user_id": user.id,
+                "amount": amt,
+                "merchant": row.merchant.strip(),
+                "normalized_payee": norm_payee,
+                "payee_vpa": norm_vpa,
+                "category": category,
+                "tx_type": row_type,
+                "payment_mode": resolved_mode,
+                "note": None,
+                "is_fixed_bill": saved_fixed,
+                "spread_months": saved_spread,
+                "source": "statement",
+                "utr_ref": clean_utr,
+                "raw_note": row.raw_narration,
+                "occurred_at": occurred_utc,
+                "created_at": now,
+            }
         )
-        session.add(tx)
 
         if row.remember_category and row_type == "expense" and category != fallback_other:
-            await save_merchant_rule(
-                session,
-                user.id,
-                norm_payee,
-                norm_vpa,
-                category,
-                allowed_categories=set(cat_flags.keys()),
-            )
+            rules_to_save[(norm_payee, norm_vpa)] = category
 
         if clean_utr:
             existing_utrs.add(clean_utr)
         existing_fingerprints.add(fp)
         existing_amount_date_type.add(amt_date_fp)
-        imported_count += 1
         if row_type == "expense":
             total_imported += amt
+
+    for i in range(0, len(rows_to_insert), 200):
+        await session.execute(
+            pg_insert(Transaction).values(rows_to_insert[i : i + 200])
+        )
+
+    for (norm_payee, norm_vpa), category in rules_to_save.items():
+        await save_merchant_rule(
+            session,
+            user.id,
+            norm_payee,
+            norm_vpa,
+            category,
+            allowed_categories=base_cats,
+        )
 
     await session.commit()
 
     return StatementConfirmOut(
-        imported_count=imported_count,
+        imported_count=len(rows_to_insert),
         skipped_duplicates=skipped_duplicates,
         total_imported_amount=float(total_imported),
     )
-
 
 # ---------------------------------------------------------------------------
 # Summary & Analytics Endpoints
