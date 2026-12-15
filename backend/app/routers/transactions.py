@@ -969,51 +969,16 @@ async def confirm_bank_statement_import(
             total_imported_amount=0.0,
         )
 
-    # One import at a time per user. The lock is released automatically when
-    # this request's transaction ends (commit / rollback).
-    lock_key = user.id.int & 0x7FFFFFFFFFFFFFFF
-    got_lock = await session.scalar(select(func.pg_try_advisory_xact_lock(lock_key)))
-    if not got_lock:
-        raise ApiError(
-            409,
-            "IMPORT_IN_PROGRESS",
-            "Your previous import is still being saved. Please wait a moment and "
-            "check your Passbook before trying again.",
-        )
-
-    # Give this request more room than the default statement timeout.
-    await session.execute(text("SET LOCAL statement_timeout = '120s'"))
-
     cat_flags, builtin_map = await get_user_category_state(session, user.id)
     base_cats = set(cat_flags.keys())
     allowed_cats = base_cats | _INCOME_CATEGORIES
     fallback_other = builtin_map.get("Other", "Other")
 
-    offset_mins = max(-720, min(840, tz_offset_minutes))
-    tz = timezone(timedelta(minutes=offset_mins))
-
-    # Only the columns we need (not full ORM objects).
-    existing_rows = (
-        await session.execute(
-            select(
-                Transaction.utr_ref,
-                Transaction.occurred_at,
-                Transaction.amount,
-                Transaction.normalized_payee,
-                Transaction.tx_type,
-            ).where(Transaction.user_id == user.id)
+    existing = (
+        await session.scalars(
+            select(Transaction).where(Transaction.user_id == user.id)
         )
     ).all()
-
-    existing_utrs: set[str] = {r.utr_ref for r in existing_rows if r.utr_ref}
-    existing_fingerprints: set[tuple] = set()
-    existing_amount_date_type: set[tuple] = set()
-    for r in existing_rows:
-        d = as_utc(r.occurred_at).astimezone(tz).date()
-        a = Decimal(str(r.amount)).quantize(Decimal("0.01"))
-        t = r.tx_type or "expense"
-        existing_fingerprints.add((d, a, r.normalized_payee, t))
-        existing_amount_date_type.add((d, a, t))
 
     rules = (
         await session.scalars(
@@ -1022,15 +987,30 @@ async def confirm_bank_statement_import(
     ).all()
     rules_by_key = {r.match_key: r for r in rules}
 
-    rows_to_insert: list[dict[str, object]] = []
-    rules_to_save: dict[str, tuple[str, str | None, str]] = {}
+    offset_mins = max(-720, min(840, tz_offset_minutes))
+    tz = timezone(timedelta(minutes=offset_mins))
+
+    existing_utrs = {t.utr_ref for t in existing if t.utr_ref}
+    existing_fingerprints = {
+        (
+            as_utc(t.occurred_at).astimezone(tz).date(),
+            Decimal(str(t.amount)).quantize(Decimal("0.01")),
+            t.normalized_payee,
+            t.tx_type or "expense",
+        )
+        for t in existing
+    }
+
+    rows_to_insert: list[dict[str, Any]] = []
+    rules_to_save: dict[tuple[str, str | None], str] = {}
     skipped_duplicates = 0
     total_imported = Decimal("0.00")
     now = utcnow()
 
     for row in body.rows:
+        raw_date = (row.occurred_date or "").strip()
         try:
-            tx_date = date.fromisoformat(row.occurred_date)
+            tx_date = date.fromisoformat(raw_date[:10])
         except ValueError:
             continue
 
@@ -1041,31 +1021,23 @@ async def confirm_bank_statement_import(
         row_type = row.tx_type
 
         fp = (tx_date, amt, norm_payee, row_type)
-        amt_date_fp = (tx_date, amt, row_type)
-        if (
-            (clean_utr and clean_utr in existing_utrs)
-            or (fp in existing_fingerprints)
-            or (amt_date_fp in existing_amount_date_type)
-        ):
+        if (clean_utr and clean_utr in existing_utrs) or (fp in existing_fingerprints):
             skipped_duplicates += 1
             continue
 
-        # Saved "fixed bill / spread months" preferences, from the preloaded rules.
         saved_fixed = False
         saved_spread = 1
         for k in build_rule_keys(norm_payee, norm_vpa):
-            rule = rules_by_key.get(k)
-            if rule is not None:
-                saved_fixed = bool(rule.is_fixed_bill)
-                saved_spread = max(1, int(rule.spread_months or 1))
+            if k in rules_by_key:
+                matched_rule = rules_by_key[k]
+                saved_fixed = bool(matched_rule.is_fixed_bill)
+                saved_spread = max(1, int(matched_rule.spread_months or 1))
                 break
 
         if row.category in allowed_cats:
             category = row.category
         elif row_type == "income":
-            category = classify_income_label(
-                f"{norm_payee} {(row.raw_narration or '').lower()}"
-            )
+            category = classify_income_label(f"{norm_payee} {(row.raw_narration or '').lower()}")
         elif row_type == "moved":
             category = builtin_map.get("Friends & Family", "Friends & Family")
         else:
@@ -1103,23 +1075,20 @@ async def confirm_bank_statement_import(
         )
 
         if row.remember_category and row_type == "expense" and category != fallback_other:
-            rules_to_save[norm_payee] = (norm_payee, norm_vpa, category)
+            rules_to_save[(norm_payee, norm_vpa)] = category
 
         if clean_utr:
             existing_utrs.add(clean_utr)
         existing_fingerprints.add(fp)
-        existing_amount_date_type.add(amt_date_fp)
         if row_type == "expense":
             total_imported += amt
 
-    # One INSERT per 200 rows instead of one per row.
     for i in range(0, len(rows_to_insert), 200):
         await session.execute(
             pg_insert(Transaction).values(rows_to_insert[i : i + 200])
         )
 
-    # Save each remembered merchant rule once (not once per row).
-    for norm_payee, norm_vpa, category in rules_to_save.values():
+    for (norm_payee, norm_vpa), category in rules_to_save.items():
         await save_merchant_rule(
             session,
             user.id,
@@ -1136,7 +1105,6 @@ async def confirm_bank_statement_import(
         skipped_duplicates=skipped_duplicates,
         total_imported_amount=float(total_imported),
     )
-
 # ---------------------------------------------------------------------------
 # Summary & Analytics Endpoints
 # ---------------------------------------------------------------------------
@@ -1239,7 +1207,11 @@ async def get_spending_summary(
     if mode == "recent" and previous_spent > 0:
         change_pct = round(((current_spent - previous_spent) / previous_spent) * 100)
 
-    total_days = max(1, (buckets[-1][1] - buckets[0][0]).days)
+    today_end_local = utcnow().astimezone(tz).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ) + timedelta(days=1)
+    effective_end = min(buckets[-1][1], today_end_local)
+    total_days = max(1, (effective_end - buckets[0][0]).days)
     weekend_days = sum(
         1
         for d in range(total_days)
@@ -1247,6 +1219,7 @@ async def get_spending_summary(
     )
     weekday_days = max(1, total_days - weekend_days)
     weekend_days = max(1, weekend_days)
+
 
     src_totals: dict[str, float] = defaultdict(float)
     src_counts: dict[str, int] = defaultdict(int)

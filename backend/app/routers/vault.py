@@ -1,6 +1,7 @@
 import math
 import uuid
-from datetime import date, timedelta, timezone
+import calendar
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, Query, Response
@@ -24,7 +25,6 @@ from ..schemas import (
 from ..timeutil import utcnow
 
 router = APIRouter(prefix="/v1/vault", tags=["vault"])
-
 
 def _milestone_for_pct(pct: int) -> int:
     if pct >= 100:
@@ -79,6 +79,27 @@ def _to_goal_out(goal: SavingsGoal, today: date) -> SavingsGoalOut:
         is_primary=bool(goal.is_primary),
     )
 
+def _as_utc(dt: datetime) -> datetime:
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def _clamp_day(year: int, month: int, day: int) -> date:
+    while month < 1:
+        month += 12
+        year -= 1
+    while month > 12:
+        month -= 12
+        year += 1
+    last = calendar.monthrange(year, month)[1]
+    return date(year, month, min(day, last))
+
+
+def _cycle_start_date(today: date, payday: int) -> date:
+    p = max(1, min(31, payday))
+    this_month_payday = _clamp_day(today.year, today.month, p)
+    if today >= this_month_payday:
+        return this_month_payday
+    return _clamp_day(today.year, today.month - 1, p)
 
 @router.get("", response_model=VaultDashboardOut)
 async def get_vault_dashboard(
@@ -90,9 +111,26 @@ async def get_vault_dashboard(
     tz = timezone(timedelta(minutes=offset_mins))
     local_now = utcnow().astimezone(tz)
     today = local_now.date()
-    today_start_utc = local_now.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    yesterday = today - timedelta(days=1)
+
+    today_start_utc = local_now.replace(
+        hour=0, minute=0, second=0, microsecond=0
+    ).astimezone(timezone.utc)
+    yesterday_start_utc = today_start_utc - timedelta(days=1)
     tomorrow_start_utc = today_start_utc + timedelta(days=1)
     month_start = today.replace(day=1)
+
+    profile = await session.scalar(
+        select(UserProfile).where(UserProfile.user_id == user.id)
+    )
+    daily_limit = (
+        float(profile.daily_limit)
+        if profile and profile.daily_limit is not None
+        else None
+    )
+    payday = int(getattr(profile, "payday", None) or 1)
+    cycle_start = _cycle_start_date(today, payday)
+    agg_start = min(month_start, cycle_start, yesterday)
 
     goals = (
         await session.scalars(
@@ -103,6 +141,7 @@ async def get_vault_dashboard(
     ).all()
     goal_title_by_id = {g.id: g.title for g in goals}
 
+    # Latest 40 for display in the ledger
     entries = (
         await session.scalars(
             select(VaultEntry)
@@ -112,53 +151,93 @@ async def get_vault_dashboard(
         )
     ).all()
 
+    # Exact period totals (not truncated at 40)
+    period_entries = (
+        await session.scalars(
+            select(VaultEntry).where(
+                VaultEntry.user_id == user.id,
+                VaultEntry.occurred_date >= agg_start,
+            )
+        )
+    ).all()
+
     saved_this_month = 0.0
     today_already_locked = 0.0
-    for e in entries:
+    yesterday_already_locked = 0.0
+    cycle_surplus_locked_gross = 0.0
+    cycle_withdrawals = 0.0
+
+    for e in period_entries:
         amt = float(e.amount)
         signed = -amt if e.entry_type == "withdraw" else amt
         if e.occurred_date >= month_start:
             saved_this_month += signed
-        if e.occurred_date == today and e.entry_type == "surplus_lock":
-            today_already_locked += amt
+        if e.entry_type == "surplus_lock":
+            if e.occurred_date == today:
+                today_already_locked += amt
+            elif e.occurred_date == yesterday:
+                yesterday_already_locked += amt
+            if e.occurred_date >= cycle_start:
+                cycle_surplus_locked_gross += amt
+        elif e.entry_type == "withdraw" and e.occurred_date >= cycle_start:
+            cycle_withdrawals += amt
 
-    profile = await session.scalar(
-        select(UserProfile).where(UserProfile.user_id == user.id)
-    )
-    daily_limit = (
-        float(profile.daily_limit)
-        if profile and profile.daily_limit is not None
-        else None
-    )
 
     cat_flags = await get_user_category_flags(session, user.id)
-    today_txs = (
+    two_day_txs = (
         await session.scalars(
             select(Transaction).where(
                 Transaction.user_id == user.id,
                 Transaction.tx_type == "expense",
                 Transaction.is_fixed_bill.is_(False),
-                Transaction.occurred_at >= today_start_utc,
+                Transaction.occurred_at >= yesterday_start_utc,
                 Transaction.occurred_at < tomorrow_start_utc,
             )
         )
     ).all()
-    today_spent = round(
-        sum(
-            float(t.amount) / max(1, int(t.spread_months or 1))
-            for t in today_txs
-            if cat_flags.get(t.category, True)
-        ),
-        2,
-    )
+
+    today_spent = 0.0
+    yesterday_spent = 0.0
+    for t in two_day_txs:
+        if not cat_flags.get(t.category, True):
+            continue
+        impact = float(t.amount) / max(1, int(t.spread_months or 1))
+        if _as_utc(t.occurred_at) >= today_start_utc:
+            today_spent += impact
+        else:
+            yesterday_spent += impact
+
+    today_spent = round(today_spent, 2)
+    yesterday_spent = round(yesterday_spent, 2)
 
     available_surplus = 0.0
+    yesterday_available_surplus = 0.0
+
+    created_at = getattr(user, "created_at", None)
+    user_existed_yesterday = (
+        _as_utc(created_at).astimezone(tz).date() <= yesterday
+        if created_at is not None
+        else True
+    )
+
     if daily_limit is not None and daily_limit > 0:
         available_surplus = max(
             0.0, round(daily_limit - today_spent - today_already_locked, 2)
         )
+        if user_existed_yesterday or yesterday_spent > 0 or yesterday_already_locked > 0:
+            yesterday_available_surplus = max(
+                0.0,
+                round(daily_limit - yesterday_spent - yesterday_already_locked, 2),
+            )
 
     total_vault_saved = round(sum(float(g.saved_amount) for g in goals), 2)
+    cycle_surplus_locked = round(
+        min(
+            total_vault_saved,
+            max(0.0, cycle_surplus_locked_gross - cycle_withdrawals),
+        ),
+        2,
+    )
 
     recent_out = [
         VaultEntryOut(
@@ -181,6 +260,11 @@ async def get_vault_dashboard(
         today_spent=today_spent,
         today_available_surplus=available_surplus,
         today_already_locked=round(today_already_locked, 2),
+        yesterday_date=yesterday,
+        yesterday_spent=yesterday_spent,
+        yesterday_available_surplus=yesterday_available_surplus,
+        yesterday_already_locked=round(yesterday_already_locked, 2),
+        cycle_surplus_locked=round(cycle_surplus_locked, 2),
         goals=[_to_goal_out(g, today) for g in goals],
         recent_entries=recent_out,
     )
@@ -320,7 +404,9 @@ async def record_vault_entry(
         raise ApiError(404, "NOT_FOUND", "Savings goal not found.")
 
     offset_mins = max(-720, min(840, tz_offset_minutes))
-    today = utcnow().astimezone(timezone(timedelta(minutes=offset_mins))).date()
+    tz = timezone(timedelta(minutes=offset_mins))
+    today = utcnow().astimezone(tz).date()
+    entry_date = body.occurred_date or today
 
     old_pct = (
         min(100, round((float(goal.saved_amount) / float(goal.target_amount)) * 100))
@@ -331,6 +417,65 @@ async def record_vault_entry(
 
     current_saved = Decimal(str(goal.saved_amount))
     delta = body.amount.quantize(Decimal("0.01"))
+
+    if body.entry_type == "surplus_lock":
+        profile = await session.scalar(
+            select(UserProfile).where(UserProfile.user_id == user.id)
+        )
+        daily_limit = (
+            float(profile.daily_limit)
+            if profile and profile.daily_limit is not None
+            else 0.0
+        )
+        if daily_limit <= 0:
+            raise ApiError(
+                422,
+                "NO_DAILY_LIMIT",
+                "Set a daily limit before sweeping surplus.",
+            )
+
+        day_start_local = datetime(
+            entry_date.year, entry_date.month, entry_date.day, 0, 0, 0, tzinfo=tz
+        )
+        day_start_utc = day_start_local.astimezone(timezone.utc)
+        day_end_utc = (day_start_local + timedelta(days=1)).astimezone(timezone.utc)
+
+        cat_flags = await get_user_category_flags(session, user.id)
+        day_txs = (
+            await session.scalars(
+                select(Transaction).where(
+                    Transaction.user_id == user.id,
+                    Transaction.tx_type == "expense",
+                    Transaction.is_fixed_bill.is_(False),
+                    Transaction.occurred_at >= day_start_utc,
+                    Transaction.occurred_at < day_end_utc,
+                )
+            )
+        ).all()
+        day_spent = sum(
+            float(t.amount) / max(1, int(t.spread_months or 1))
+            for t in day_txs
+            if cat_flags.get(t.category, True)
+        )
+        day_locked_rows = (
+            await session.scalars(
+                select(VaultEntry.amount).where(
+                    VaultEntry.user_id == user.id,
+                    VaultEntry.entry_type == "surplus_lock",
+                    VaultEntry.occurred_date == entry_date,
+                )
+            )
+        ).all()
+        day_already_locked = sum(float(a) for a in day_locked_rows)
+        remaining_surplus = max(
+            0.0, round(daily_limit - day_spent - day_already_locked, 2)
+        )
+        if float(delta) > remaining_surplus + 1.0:
+            raise ApiError(
+                422,
+                "SURPLUS_ALREADY_LOCKED",
+                "This day's leftover has already been swept into your Vault.",
+            )
 
     if body.entry_type == "withdraw":
         if delta > current_saved:
@@ -343,7 +488,6 @@ async def record_vault_entry(
     else:
         goal.saved_amount = current_saved + delta
 
-    entry_date = body.occurred_date or today
     clean_note = body.note.strip() if body.note and body.note.strip() else None
 
     entry = VaultEntry(
@@ -378,3 +522,37 @@ async def record_vault_entry(
         goal=goal_out,
         new_milestone_unlocked=unlocked,
     )
+
+
+@router.delete("/entries/{entry_id}", status_code=204)
+async def delete_vault_entry(
+    entry_id: uuid.UUID,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    entry = await session.scalar(
+        select(VaultEntry).where(
+            VaultEntry.id == entry_id,
+            VaultEntry.user_id == user.id,
+        )
+    )
+    if entry is None:
+        raise ApiError(404, "NOT_FOUND", "Vault entry not found.")
+
+    goal = await session.scalar(
+        select(SavingsGoal).where(
+            SavingsGoal.id == entry.goal_id,
+            SavingsGoal.user_id == user.id,
+        )
+    )
+    if goal is not None:
+        current_saved = Decimal(str(goal.saved_amount))
+        amt = Decimal(str(entry.amount))
+        if entry.entry_type == "withdraw":
+            goal.saved_amount = current_saved + amt
+        else:
+            goal.saved_amount = max(Decimal("0.00"), current_saved - amt)
+
+    await session.delete(entry)
+    await session.commit()
+    return Response(status_code=204)

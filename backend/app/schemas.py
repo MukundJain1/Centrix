@@ -508,5 +508,11 @@ class VaultDashboardOut(BaseModel):
     today_spent: float
     today_available_surplus: float
     today_already_locked: float
+    yesterday_date: date | None = None
+    yesterday_spent: float = 0.0
+    yesterday_available_surplus: float = 0.0
+    yesterday_already_locked: float = 0.0
+    cycle_surplus_locked: float = 0.0
     goals: list[SavingsGoalOut]
     recent_entries: list[VaultEntryOut]
+
