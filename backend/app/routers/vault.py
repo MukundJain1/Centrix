@@ -3,6 +3,7 @@ import uuid
 import calendar
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from sqlalchemy import delete, select, update
 
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select, update
@@ -21,6 +22,7 @@ from ..schemas import (
     VaultEntryActionOut,
     VaultEntryIn,
     VaultEntryOut,
+    VaultEntriesBulkDeleteIn
 )
 from ..timeutil import utcnow
 
@@ -556,3 +558,61 @@ async def delete_vault_entry(
     await session.delete(entry)
     await session.commit()
     return Response(status_code=204)
+
+@router.post("/entries/bulk-delete")
+async def bulk_delete_vault_entries(
+    body: VaultEntriesBulkDeleteIn,
+    user: User = Depends(current_user),
+    session: AsyncSession = Depends(get_session),
+):
+    parsed_ids: list[uuid.UUID] = []
+    for raw in body.entry_ids:
+        try:
+            parsed_ids.append(uuid.UUID(raw))
+        except ValueError:
+            continue
+
+    if not parsed_ids:
+        return {"deleted_count": 0}
+
+    entries = (
+        await session.scalars(
+            select(VaultEntry).where(
+                VaultEntry.user_id == user.id,
+                VaultEntry.id.in_(parsed_ids),
+            )
+        )
+    ).all()
+
+    if not entries:
+        return {"deleted_count": 0}
+
+    goal_deltas: dict[uuid.UUID, Decimal] = {}
+    found_ids: list[uuid.UUID] = []
+    for entry in entries:
+        found_ids.append(entry.id)
+        amt = Decimal(str(entry.amount))
+        delta = amt if entry.entry_type == "withdraw" else -amt
+        goal_deltas[entry.goal_id] = goal_deltas.get(entry.goal_id, Decimal("0.00")) + delta
+
+    goals = (
+        await session.scalars(
+            select(SavingsGoal).where(
+                SavingsGoal.user_id == user.id,
+                SavingsGoal.id.in_(list(goal_deltas.keys())),
+            )
+        )
+    ).all()
+
+    for goal in goals:
+        current_saved = Decimal(str(goal.saved_amount))
+        goal.saved_amount = max(Decimal("0.00"), current_saved + goal_deltas[goal.id])
+
+    await session.execute(
+        delete(VaultEntry).where(
+            VaultEntry.user_id == user.id,
+            VaultEntry.id.in_(found_ids),
+        )
+    )
+    await session.commit()
+    return {"deleted_count": len(found_ids)}

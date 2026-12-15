@@ -500,6 +500,8 @@ class VaultEntryActionOut(BaseModel):
     goal: SavingsGoalOut
     new_milestone_unlocked: int | None = None
 
+class VaultEntriesBulkDeleteIn(BaseModel):
+    entry_ids: list[str] = Field(min_length=1, max_length=100)
 
 class VaultDashboardOut(BaseModel):
     total_vault_saved: float
